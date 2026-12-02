@@ -23,6 +23,10 @@ logger = logging.getLogger(__name__)
 # Request-scoped context variables for pre-retrieval authorization
 current_user_context: ContextVar[Optional[Users]] = ContextVar("current_user_context", default=None)
 
+MAX_SEARCH_OUTPUT_CHARS = 6000   # ~1,500 tokens max for search_documents
+MAX_PARENT_CHARS = 3000          # ~750 tokens max for fetch_parent_context
+MAX_FETCH_DOC_CHARS = 6000       # ~1,500 tokens max for fetch_document_content
+
 DOC_TYPE_ALIASES = {
     "leave": "leaves",
     "memo": "communication",
@@ -115,29 +119,47 @@ async def search_lexical_chunks(
     has_code_pattern = bool(re.search(r"[A-Za-z0-9]+[-_/\s]?[0-9]+", clean_query))
 
     sql = """
-        SELECT 
-            dc.id,
-            dc.content,
-            dc.chunk_index,
-            dc.page_number,
-            dc.parent_chunk_id,
-            dc.metadata as chunk_metadata,
-            ts_rank(dc.search_vector, plainto_tsquery('english', :query)) as fts_rank,
-            dv.version_number,
-            dv.is_current,
-            d.clearance_level::text as clearance_level
-        FROM document_chunks dc
-        JOIN document_version dv ON dc.document_version_id = dv.id
-        JOIN documents d ON dv.document_id = d.id
-        WHERE dc.document_version_id = ANY(:version_ids)
-          AND (
-              dc.search_vector @@ plainto_tsquery('english', :query)
-              OR (:has_code AND dc.content ILIKE :code_query)
-          )
-        ORDER BY fts_rank DESC
-        LIMIT :limit
-    """
-
+            SELECT 
+                dc.id,
+                dc.content,
+                dc.chunk_index,
+                dc.page_number,
+                dc.parent_chunk_id,
+                dc.metadata as chunk_metadata,
+                ts_rank(dc.search_vector, plainto_tsquery('english', :query)) as fts_rank,
+                ts_rank(
+                    to_tsvector(
+                        'english',
+                        coalesce(d.title, '') || ' ' ||
+                        coalesce(d.department_order, '') || ' ' ||
+                        coalesce(dv.file_name, '')
+                    ),
+                    plainto_tsquery('english', :query)
+                ) as meta_rank,
+                dv.version_number,
+                dv.is_current,
+                d.clearance_level::text as clearance_level
+            FROM document_chunks dc
+            JOIN document_version dv ON dc.document_version_id = dv.id
+            JOIN documents d ON dv.document_id = d.id
+            WHERE dc.document_version_id = ANY(:version_ids)
+              AND (
+                  dc.search_vector @@ plainto_tsquery('english', :query)
+                  OR (:has_code AND dc.content ILIKE :code_query)
+                  OR (
+                      dc.chunk_index < 3
+                      AND to_tsvector(
+                          'english',
+                          coalesce(d.title, '') || ' ' ||
+                          coalesce(d.department_order, '') || ' ' ||
+                          coalesce(dv.file_name, '')
+                      ) @@ plainto_tsquery('english', :query)
+                  )
+              )
+            ORDER BY (fts_rank + meta_rank) DESC, dc.chunk_index ASC
+            LIMIT :limit
+        """
+    
     params: dict[str, Any] = {
         "query": clean_query,
         "has_code": has_code_pattern,
@@ -441,16 +463,16 @@ class SearchDocumentsInput(BaseModel):
         description="Natural language search query, document code (e.g. DV-2026-00128, AO No. 14), or policy terms to find."
     )
     top_k: int = Field(
-        default=5,
-        description="The maximum number of high-precision document excerpts to retrieve after reranking. Default is 5 (range: 1-10)."
+        default=4,
+        description="The maximum number of high-precision document excerpts to retrieve after reranking. Default is 4 (range: 1-6)."
     )
     include_historical: bool = Field(
         default=False,
-        description="Whether to include previous/historical document versions. Defaults to False (only searches current versions). Set to True for historical comparison or version audits."
+        description="Whether to include previous/historical document versions. Defaults to False (only searches current versions)."
     )
     expand_parents: bool = Field(
         default=True,
-        description="Whether to include full enclosing parent section context (~1,200 tokens) for retrieved chunks. Default is True."
+        description="Include enclosing parent section (~1,200 tokens each). Default is False to stay concise; prefer fetch_parent_context on the single best hit."
     )
     document_ids: Optional[List[int]] = Field(
         default=None,
@@ -492,13 +514,14 @@ class FetchDocumentInput(BaseModel):
 )
 async def search_document_tool(
     query: str,
-    top_k: int = 5,
+    top_k: int = 4,
     include_historical: bool = False,
-    expand_parents: bool = True,
+    expand_parents: bool = False,
     document_ids: Optional[List[int]] = None,
     doc_type: Optional[str] = None,
     year: Optional[int] = None,
 ) -> tuple[str, list[dict]]:
+    top_k = max(1, min(int(top_k or 4), 6))
     
     results = await search_documents(
         query=query,
@@ -516,13 +539,19 @@ async def search_document_tool(
         [vid for vid in (_version_id(i) for i in results) if vid is not None]
     )
 
+    output: list[str] = []
+    sources: list[dict] = []
+    seen_parents: set[tuple[int | None, str]] = set()
+    used_chars = 0
 
-    output = []
+
     for idx, item in enumerate(results, 1):
+        vid = _version_id(item)
+        pid = item.get("parent_chunk_id")
         page_info = f" | Page: {item.get('page_number')}" if item.get("page_number") else ""
         type_info = f" | Type: {item.get('chunk_type')}" if item.get("chunk_type") else ""
         section_info = f" | Section: {item.get('section_title')}" if item.get("section_title") else ""
-        parent_info = f" | Parent ID: {item.get('parent_chunk_id')}" if item.get("parent_chunk_id") else ""
+        parent_info = f" | Parent ID: {pid}" if pid else ""
 
         is_cur = item.get("is_current", True)
         version_status = "Current" if is_cur else "Historical"
@@ -530,62 +559,75 @@ async def search_document_tool(
 
         score_val = item.get("rerank_score", item.get("relevance_score", 0.0))
         score_type = "Rerank Score" if "rerank_score" in item else "RRF Score"
+        warning = f"{UNVERIFIED_NOTE}\n" if vid in unverified else ""
 
-        parent_section_text = ""
-        if item.get("parent_content") and item.get("parent_content") != item.get("content"):
-            parent_section_text = (
-                f"\n[Enclosing Parent Context: {item.get('parent_title', 'Untitled')} ({item.get('parent_tokens', 0)} tokens)]\n"
-                f"{item.get('parent_content')}\n"
-            )
+        # Never print both child and enclosing parent; deduplicate shared parents
+        parent_content = item.get("parent_content")
+        parent_key = (vid, str(pid)) if pid else None
+        if expand_parents and parent_content:
+            if parent_key and parent_key in seen_parents:
+                body = f"Content:\n{item.get('content')}\n[Parent {pid} already shown above]\n"
+            else:
+                if parent_key:
+                    seen_parents.add(parent_key)
+                body = (
+                    f"[Enclosing Parent Context: {item.get('parent_title', 'Untitled')}]\n"
+                    f"{parent_content[:MAX_PARENT_CHARS]}\n"
+                )
+        else:
+            body = f"Content:\n{item.get('content')}\n"
 
-        warning=f"{UNVERIFIED_NOTE}\n" if _version_id(item) in unverified else ""
-        output.append(
+        block = (
             f"[{idx}] File: {item.get('file_name', 'Unknown')}{page_info}{type_info}{section_info}{parent_info} ({score_type}: {score_val:.4f})\n"
-            # f"Document ID: {item.get('document_id')} | Version: v{v_num} ({version_status}) | Clearance: {item.get('clearance_level', 'public')}\n"
-            f"Document ID: {item.get('document_id')} | Doc Type: {item.get('doc_type', 'unknown')} | Version: v{v_num} ({version_status}) | Clearance: {item.get('clearance_level', 'public')}\n"
-            f"{warning}"
-            f"Content:\n{item.get('content')}\n"
-            f"{parent_section_text}"
+            f"Document ID: {item.get('document_id')} | Version ID: {vid} | Doc Type: {item.get('doc_type', 'unknown')} | Version: v{v_num} ({version_status}) | Clearance: {item.get('clearance_level', 'public')}\n"
+            f"{warning}{body}"
         )
 
-    # structured sources travel as the tool artifact, so citations never depend on the LLM copying IDs
-    sources = [
-        {
+        remaining = MAX_SEARCH_OUTPUT_CHARS - used_chars
+        if remaining <= 200:
+            break
+        if len(block) > remaining:
+            block = block[:remaining] + "\n[...truncated to fit token budget]"
+
+        output.append(block)
+        used_chars += len(block)
+        sources.append({
             "document_id": item.get("document_id"),
             "document_version_id": item.get("document_version_id"),
             "file_name": item.get("file_name"),
             "page_number": item.get("page_number"),
             "chunk_id": item.get("chunk_id"),
             "score": float(item.get("rerank_score", item.get("relevance_score", 0.0))),
-        }
-        for item in results
-    ]
+        })
+
     return "\n---\n".join(output), sources
 
 
-@tool("fetch_parent_context", description="Retrieve the full enclosing parent section (~1,200 tokens) for a child chunk to obtain surrounding context.", args_schema=FetchParentContextInput)
+@tool("fetch_parent_context", description="Retrieve the full enclosing parent section for a child chunk to obtain surrounding context.", args_schema=FetchParentContextInput)
 async def fetch_parent_context_tool(document_version_id: int, parent_chunk_id: str) -> str:
     parent = await fetch_parent_context(document_version_id, parent_chunk_id)
     if not parent:
         return f"No parent context found for document version {document_version_id}, parent_id '{parent_chunk_id}'."
+    content = parent.get("content") or ""
+    if len(content) > MAX_PARENT_CHARS:
+        content = content[:MAX_PARENT_CHARS] + "\n[...parent section truncated]"
     return (
         f"## Parent Section: {parent.get('section_title', 'Untitled')} (ID: {parent.get('parent_id')}, Tokens: {parent.get('token_count')})\n\n"
-        f"{parent.get('content')}"
+        f"{content}"
     )
 
 
 @tool("fetch_document_content", description="Retrieve the full text content and metadata of a specific document by its ID or title.", args_schema=FetchDocumentInput)
-async def fetch_document_content_tool(document_ref: str)-> str:
+async def fetch_document_content_tool(document_ref: str) -> str:
     title, text = await resolve_document_content(document_ref)
     if not text or not text.strip():
         return f"Document '{document_ref}' was not found or contains no readable text."
-    
-    max_preview_len = 10000
+
     truncated_note = ""
-    if len(text) > max_preview_len:
-        text = text[:max_preview_len]
-        truncated_note = f"\n\n[Note: Document truncated to first {max_preview_len} characters.]"
-        
+    if len(text) > MAX_FETCH_DOC_CHARS:
+        text = text[:MAX_FETCH_DOC_CHARS]
+        truncated_note = f"\n\n[Note: Document truncated to first {MAX_FETCH_DOC_CHARS} characters.]"
+
     return f"## Document Title: {title}\n\nContent:\n{text}{truncated_note}"
 
 

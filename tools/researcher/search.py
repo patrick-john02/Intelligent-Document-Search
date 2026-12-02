@@ -246,7 +246,8 @@ _SEP_PG = r"[[:space:]_/.-]*"
 # Pulls code-like tokens out of free text: "DV-2026-00128", "AO No. 14", "OBR #2025-01-0045",
 # "1011-02-03". Prefix words below are ordinary words, not code prefixes.
 _CODE_RE = re.compile(
-    r"\b([A-Za-z]{1,8})\.?(?:[\s_/\-]*no\.?)?[\s_/\-#]*(\d[\w/\-.]*)"
+    r"\b((?:(?:memorandum|administrative|executive|department|office|special|general)\s+)?[A-Za-z]{1,15})"
+    r"\.?(?:[\s_/\-]*no\.?)?[\s_/\-#]*(\d[\w/\-.]*)"
     r"|\b(\d{2,}(?:[-/.]\d+)+)\b",
     re.I,
 )
@@ -254,17 +255,29 @@ _NOT_PREFIXES = {
     "page", "pages", "p", "pp", "year", "of", "the", "and", "for", "in", "on", "no",
     "section", "sec", "version", "v", "top", "limit", "id",
 }
+_PREFIX_ALIASES = {
+    "memorandum order": "MO",
+    "memorandum": "Memo",
+    "administrative order": "AO",
+    "executive order": "EO",
+    "department order": "DO",
+    "special order": "SO",
+    "office order": "OO",
+}
 
 
 def extract_reference_codes(raw: str) -> list[str]:
-    """Code-like tokens in `raw`. A bare single token with a digit (e.g. '004512') is kept as-is;
-    plain text with no code returns []."""
+    """Code-like tokens in `raw`, plus common shorthand aliases (e.g. Memorandum Order 22 -> MO 22)."""
     codes: list[str] = []
     for m in _CODE_RE.finditer(raw):
         if m.group(3):
             codes.append(m.group(3))
-        elif m.group(1).lower() not in _NOT_PREFIXES:
-            codes.append(m.group(0).rstrip(".-/"))
+        else:
+            prefix = " ".join(m.group(1).lower().split())
+            if prefix not in _NOT_PREFIXES:
+                codes.append(m.group(0).rstrip(".-/"))
+                if alias := _PREFIX_ALIASES.get(prefix):
+                    codes.append(f"{alias} {m.group(2).rstrip('.-/')}")
     if not codes:
         token = raw.strip()
         if token and " " not in token and any(c.isdigit() for c in token):

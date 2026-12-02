@@ -12,7 +12,7 @@ from agents.reporting_agent.graph import reporting_app
 
 logger = logging.getLogger(__name__)
 
-SPECIALIST_STEP_LIMIT = 12
+SPECIALIST_STEP_LIMIT = 6
 
 
 def _collect_sources(messages) -> list[dict]:

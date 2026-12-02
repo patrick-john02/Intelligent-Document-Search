@@ -5,7 +5,7 @@ from langchain_core.messages.utils import count_tokens_approximately
 from langgraph.store.base import BaseStore
 from sqlalchemy import select
 
-from api.models.document import DocumentModel, DocumentVersion
+from api.models.document import DocumentModel, DocumentVersion, DocumentCategory
 from core.dependencies import SessionLocal
 from tools.access.permissions import clearance_filter
 
@@ -20,7 +20,7 @@ model_with_tools = chat_model.bind_tools(SUPERVISOR_TOOLS, parallel_tool_calls=F
 MANILA = timezone(timedelta(hours=8))   # fixed offset, no tzdata needed (Windows-safe)
 HISTORY_TOKEN_BUDGET = 6000             # tune to the model's context window / Groq TPM limit
 OLD_TOOL_RESULT_CHARS = 1500            # specialist results from earlier turns get shortened to this
-MAX_SPECIALIST_CALLS = 4                # per user request
+MAX_SPECIALIST_CALLS = 3                # per user request
 
 
 def _last_human_index(messages) -> int:
@@ -61,18 +61,42 @@ async def _load_targets(attachment_ids: list[int]) -> list[tuple[int, str, str]]
     return [by_id[i] for i in attachment_ids if i in by_id]
 
 
+
+async def _load_categories()->list[str]:
+    """Active document category names so the supervisor recognizes archive terms without @."""
+
+    try: 
+        async with SessionLocal() as session:
+            rows = (await session.execute(
+                select(DocumentCategory.name).order_by(DocumentCategory.name)
+
+            )).scalars().all()
+        return   [r for r in rows if r]
+    except Exception:
+        return []
+    
+
+
 def _build_prompt(
-        state:SupervisorState,
+        state: SupervisorState,
         targets: list[tuple[int, str, str]] | None = None,
         earlier: list[tuple[int, str, str]] | None = None,
-)->str:
+        categories: list[str] | None = None,
+) -> str:
     
     prompt = SUPERVISOR_SYSTEM_PROMPT
 
     today = datetime.now(MANILA).strftime("%A, %B %d, %Y")
     prompt += f"\n\nToday is {today} (Philippine time). Resolve 'this year', 'last month', etc. from this date."
 
+    if categories:
+        prompt += (
+            f"\nArchive document categories include: {', '.join(categories)}. "
+            "Questions about these document types or specific orders/memos/vouchers belong to the archive."
+        )
+
     profile = state.get("user_profile") or {}
+
     if profile.get("name"):
         prompt += (
             f"\nYou are assisting {profile['name']}, "
@@ -94,18 +118,31 @@ def _build_prompt(
             "If the answer is not in the targeted documents, say so instead of using other documents."
         )
 
-    
+    if earlier:
+        listed_earlier = "\n".join(
+            f"- #{doc_id} \"{title}\" ({file_name})" if title else f"- #{doc_id}"
+            for doc_id, title, file_name in earlier
+        )
+        prompt += (
+            f"\n\nDocuments referenced earlier in this conversation (NOT locked to this turn):\n{listed_earlier}\n"
+            "Only restrict to them if the user is clearly following up on them ('it', 'that memo'). "
+            "If the user asks about a different document or topic, search the full archive."
+        )
+
     return prompt
 
 
 async def agent_node(state: SupervisorState, store: BaseStore):
     messages = state.get("messages", [])
     user_id = state.get("user_id")
+    current_target_ids = state.get("target_ids") or []
+    all_attachment_ids = state.get("attachment_ids") or []
+    earlier_ids = [i for i in all_attachment_ids if i not in current_target_ids]
 
 
-    targets = await _load_targets(state.get("attachment_ids") or [])   # titles, not just IDs
-    earlier_ids = [i for i in (state.get("attachment_ids")or []) if i not in (state.get("target_ids") or [])]
+    targets = await _load_targets(current_target_ids)
     earlier = await _load_targets(earlier_ids)
+    categories = await _load_categories()
     prompt = _build_prompt(state, targets)
 
     if user_id:

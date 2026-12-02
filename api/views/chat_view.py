@@ -289,6 +289,7 @@ AGENT_TIMEOUT_SECONDS = 120   # an answer that takes longer is stopped with a cl
 STATUS_LABELS = {
     "ask_researcher": "Searching the archive...",
     "ask_doc_analyst": "Analyzing the document...",
+    "ask_records": "Checking archive records...",
 }
 
 #Add up all tokens used in one request (supervisor + every specialist + tool LLM calls).
