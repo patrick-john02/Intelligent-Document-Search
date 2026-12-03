@@ -60,7 +60,7 @@ chat_model = ChatGroq(
 
 supervisor_model = ChatGoogleGenerativeAI(
     model=app_settings.GEMINI_MODEL,
-    api_key=app_settings.GEMINI,
+    api_key=app_settings.GOOGLE_API_KEY,
     temperature=0.1, #indicates a highly deterministic, precise, and conservative output setting
     reasoning_effort="low",
     max_tokens=2048, #enough headroom for cited markdown answers

@@ -8,13 +8,14 @@ from sqlalchemy import select
 from api.models.document import DocumentModel, DocumentVersion, DocumentCategory
 from core.dependencies import SessionLocal
 from tools.access.permissions import clearance_filter
-# from core.configurations import chat_model, supervisor_model
+from core.configurations import chat_model, supervisor_model
 from agents.state import SupervisorState
 from agents.supervisor_tools import SUPERVISOR_TOOLS
 from agents.context import SUPERVISOR_SYSTEM_PROMPT
 
 
 # model_with_tools = supervisor_model.bind_tools(SUPERVISOR_TOOLS, parallel_tool_calls=False)
+model_with_tools = supervisor_model.bind_tools(SUPERVISOR_TOOLS)
 
 MANILA = timezone(timedelta(hours=8))   
 HISTORY_TOKEN_BUDGET = 6000             # tune to the model's context window / Groq TPM limit
@@ -81,9 +82,6 @@ def _build_prompt(
         targets: list[tuple[int, str, str]] | None = None,
         earlier: list[tuple[int, str, str]] | None = None,
         categories: list[str] | None = None,
-        prompt: list[str] | None = None,
-        
-        
 ) -> str:
     
     prompt = SUPERVISOR_SYSTEM_PROMPT
@@ -143,7 +141,7 @@ async def agent_node(state: SupervisorState, store: BaseStore):
     targets = await _load_targets(current_target_ids)
     earlier = await _load_targets(earlier_ids)
     categories = await _load_categories()
-    prompt = _build_prompt(state, targets)
+    prompt = _build_prompt(state, targets, earlier, categories)
 
     if user_id:
         # user preferences (preferred response style, departments, ...) — persisted in Postgres store
