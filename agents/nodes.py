@@ -8,16 +8,15 @@ from sqlalchemy import select
 from api.models.document import DocumentModel, DocumentVersion, DocumentCategory
 from core.dependencies import SessionLocal
 from tools.access.permissions import clearance_filter
-
-from core.configurations import chat_model
+# from core.configurations import chat_model, supervisor_model
 from agents.state import SupervisorState
 from agents.supervisor_tools import SUPERVISOR_TOOLS
 from agents.context import SUPERVISOR_SYSTEM_PROMPT
 
 
-model_with_tools = chat_model.bind_tools(SUPERVISOR_TOOLS, parallel_tool_calls=False)
+# model_with_tools = supervisor_model.bind_tools(SUPERVISOR_TOOLS, parallel_tool_calls=False)
 
-MANILA = timezone(timedelta(hours=8))   # fixed offset, no tzdata needed (Windows-safe)
+MANILA = timezone(timedelta(hours=8))   
 HISTORY_TOKEN_BUDGET = 6000             # tune to the model's context window / Groq TPM limit
 OLD_TOOL_RESULT_CHARS = 1500            # specialist results from earlier turns get shortened to this
 MAX_SPECIALIST_CALLS = 3                # per user request
@@ -82,6 +81,9 @@ def _build_prompt(
         targets: list[tuple[int, str, str]] | None = None,
         earlier: list[tuple[int, str, str]] | None = None,
         categories: list[str] | None = None,
+        prompt: list[str] | None = None,
+        
+        
 ) -> str:
     
     prompt = SUPERVISOR_SYSTEM_PROMPT
@@ -138,8 +140,6 @@ async def agent_node(state: SupervisorState, store: BaseStore):
     current_target_ids = state.get("target_ids") or []
     all_attachment_ids = state.get("attachment_ids") or []
     earlier_ids = [i for i in all_attachment_ids if i not in current_target_ids]
-
-
     targets = await _load_targets(current_target_ids)
     earlier = await _load_targets(earlier_ids)
     categories = await _load_categories()
@@ -169,8 +169,7 @@ async def agent_node(state: SupervisorState, store: BaseStore):
             "Answer NOW using only the results above, and say clearly what could not be found."
         )
         # plain model, no tools bound -> it cannot call another specialist
-        response = await chat_model.ainvoke([SystemMessage(content=final_prompt)] + recent)
-        # return {"messages": [AIMessage(content=response.text)]}
+        response = await supervisor_model.ainvoke([SystemMessage(content=final_prompt)] + recent)
         return {"messages": [response]}
 
     response = await model_with_tools.ainvoke([SystemMessage(content=prompt)] + recent)

@@ -2,6 +2,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from dotenv import load_dotenv 
 # from langchain_ollama.chat_models import ChatOllama
 from langchain_groq.chat_models import ChatGroq
+from langchain_google_genai.chat_models import ChatGoogleGenerativeAI
 from langchain_ollama import OllamaEmbeddings
 import os
 
@@ -19,6 +20,9 @@ class AppSettings(BaseSettings):
     GROQ:str
     GROQ_MODEL: str = "qwen/qwen3-32b"
     GROQ_VISION_MODEL: str = "meta-llama/llama-4-scout-17b-16e-instruct"
+    
+    GOOGLE_API_KEY:str
+    GEMINI_MODEL: str = "gemini-3.1-flash-lite"
     
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     LLM_MODEL: str = "qwen3:8b"
@@ -51,6 +55,16 @@ chat_model = ChatGroq(
     reasoning_effort="low",   # gpt-oss: fewer hidden reasoning tokens
     max_tokens=1024,          # cap completion size for Groq 8k TPM limit
     max_retries=1,            # fail fast instead of silent long backoff
+    timeout=20,
+)
+
+supervisor_model = ChatGoogleGenerativeAI(
+    model=app_settings.GEMINI_MODEL,
+    api_key=app_settings.GEMINI,
+    temperature=0.1, #indicates a highly deterministic, precise, and conservative output setting
+    reasoning_effort="low",
+    max_tokens=2048, #enough headroom for cited markdown answers
+    max_retries=1,
     timeout=20,
 )
 
