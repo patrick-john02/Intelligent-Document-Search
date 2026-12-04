@@ -2,13 +2,10 @@
 
 import React from "react";
 import Box from "@mui/material/Box";
-import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
 import InputAdornment from "@mui/material/InputAdornment";
 import IconButton from "@mui/material/IconButton";
-import Chip from "@mui/material/Chip";
 import Button from "@mui/material/Button";
-import Paper from "@mui/material/Paper";
 import FormControl from "@mui/material/FormControl";
 import Select from "@mui/material/Select";
 import MenuItem from "@mui/material/MenuItem";
@@ -24,7 +21,6 @@ import ArticleRoundedIcon from "@mui/icons-material/ArticleRounded";
 import SortRoundedIcon from "@mui/icons-material/SortRounded";
 import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
 import FilterListRoundedIcon from "@mui/icons-material/FilterListRounded";
-import InsertDriveFileRoundedIcon from "@mui/icons-material/InsertDriveFileRounded";
 import Typography from "@mui/material/Typography";
 
 import DocumentDateRangeFilter from "./DocumentDateRangeFilter";
@@ -67,15 +63,15 @@ export default function DocumentsToolbar({
   onResetFilters,
 }: DocumentsToolbarProps) {
   return (
-    <Paper
-      variant="outlined"
+    // A flat row under the header (not a separate card) to keep vertical space for the files
+    <Box
+      role="toolbar"
+      aria-label="Search, filter and sort documents"
       sx={{
-        p: 1.25,
-        borderRadius: 1.5,
-        bgcolor: "background.paper",
-        borderColor: "divider",
-        mt: 1.5,
+        py: 1,
         mb: 1.5,
+        borderBottom: "1px solid",
+        borderColor: "divider",
         flexShrink: 0,
         display: "flex",
         flexWrap: "wrap",
@@ -365,6 +361,6 @@ export default function DocumentsToolbar({
           </Button>
         )}
       </Box>
-    </Paper>
+    </Box>
   );
 }
