@@ -103,6 +103,26 @@ async def get_all_documents(
 
     return result.scalars().all()
 
+# List soft-deleted documents (the Retention Vault).
+# Must be declared before "/{document_id}": FastAPI matches routes in order, and
+# "/{document_id}" would otherwise capture "deleted-records" and fail int parsing (422).
+@router.get("/deleted-records", status_code=status.HTTP_200_OK, response_model=list[DocumentSchema])
+async def get_all_deleted_records(
+    db: AsyncSession = Depends(get_db),
+    current_user: Users = Depends(get_current_active_user)
+):
+    permission = get_user_permissions(current_user)
+
+    query = select(DocumentModel).where(
+        DocumentModel.is_deleted.is_(True),
+    )
+
+    if not ("*" in permission or "document:write" in permission):
+        query = query.where(DocumentModel.created_by_id == current_user.id)
+
+    results = await db.execute(query)
+    return results.scalars().all()
+
 #fetch speficific owned documents
 @router.get("/{document_id}", status_code=status.HTTP_200_OK, response_model=DocumentSchema)
 async def get_document(
@@ -118,7 +138,7 @@ async def get_document(
     )
 
     if "*" in permission or "documents.read_all" in permission:
-        pass
+        query = document_query
 
     elif "document:read_public" in permission:
         query=document_query.where(
@@ -510,26 +530,7 @@ async def upload_new_version(
 
 
 
-#RETRIEVE
-@router.get("/deleted-records", status_code=status.HTTP_200_OK, response_model=list[DocumentSchema])
-async def get_all_deleted_records(
-    db: AsyncSession = Depends(get_db),
-    current_user: Users = Depends(get_current_active_user)
-):
-    permission = get_user_permissions(current_user)
-
-    query = select(DocumentModel).where(
-        DocumentModel.is_deleted.is_(True),
-    )
-
-    if not ("*" in permission or "document:write" in permission):
-        query = query.where(DocumentModel.created_by_id == current_user.id)
-
-    results = await db.execute(query)
-    return results.scalars().all()
-    
-
-
+#RETRIEVE (restore a soft-deleted document)
 @router.post("/{document_id}/deleted-records", status_code=status.HTTP_200_OK, response_model=DocumentDeleteSchema)
 async def deleted_records_lists(
     document_id: int,
@@ -555,8 +556,10 @@ async def deleted_records_lists(
     is_owner = document.created_by_id == current_user.id
 
     if not (is_admin or is_owner):
+        # 403, not 401: the user is authenticated but not allowed. A 401 would make the
+        # frontend refresh the token and retry for nothing.
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="You are not allowed to retrieve this document"
+            status_code=status.HTTP_403_FORBIDDEN, detail="You are not allowed to retrieve this document"
         )
 
     document.is_deleted = False

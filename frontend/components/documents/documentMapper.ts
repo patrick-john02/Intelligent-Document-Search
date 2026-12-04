@@ -86,5 +86,6 @@ export function apiDocumentToArchive(doc: ApiDocument): ArchiveDocument {
     currentVersionId: version?.id,
     fileExtension: ext,
     ingestionStatus: version?.status,
+    isDeleted: doc.is_deleted, // server is the source of truth for soft-delete
   };
 }

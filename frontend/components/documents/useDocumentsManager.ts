@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useCallback, useEffect, useMemo } from "react";
+import { useState, useCallback, useEffect, useMemo } from "react";
 import dayjs, { Dayjs } from "dayjs";
 import { alpha } from "@mui/material/styles";
 
@@ -9,13 +9,28 @@ import {
   ArchiveFolder,
   DocumentSortOption,
   DocumentClearanceFilterOption,
+  Notice,
+  NoticeSeverity,
 } from "./types";
 import { INITIAL_FOLDERS } from "./mockData";
 import { parseSizeInBytes } from "./documentsUtils";
-import { getAllDocuments } from "@/lib/documentsApi";
+import {
+  ApiDocument,
+  deleteDocument,
+  getAllDocuments,
+  getDeletedDocuments,
+  restoreDocument,
+} from "@/lib/documentsApi";
 import { apiDocumentToArchive } from "./documentMapper";
 
 const STATUS_POLL_MS = 10000; // refresh while any document is still being ingested
+
+const errorMessage = (err: unknown) => (err instanceof Error ? err.message : "Unexpected error");
+
+// Folders have no backend yet, so a document's folderId only lives in this session.
+// Carry it over when server data replaces the local copy.
+const keepFolder = (doc: ArchiveDocument, old?: ArchiveDocument): ArchiveDocument =>
+  old ? { ...doc, folderId: old.folderId } : doc;
 
 export function useDocumentsManager() {
   const [documents, setDocuments] = useState<ArchiveDocument[]>([]);
@@ -25,31 +40,38 @@ export function useDocumentsManager() {
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [selectedDoc, setSelectedDoc] = useState<ArchiveDocument | null>(null);
 
-  // Load documents from GET /api/documents/all.
-  // Folders and soft-delete flags are frontend-only, so keep them from the current state.
+  // Snackbar feedback
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const notify = useCallback(
+    (message: string, severity: NoticeSeverity = "success") => setNotice({ message, severity }),
+    []
+  );
+  const dismissNotice = useCallback(() => setNotice(null), []);
+
+  // Load active documents and the Retention Vault. Soft-delete state comes from the server.
   const refreshDocuments = useCallback(
     () =>
-      getAllDocuments()
-        .then((apiDocs) => {
-          const fresh = apiDocs.map(apiDocumentToArchive);
-          const keepLocal = (doc: ArchiveDocument, old?: ArchiveDocument) =>
-            old ? { ...doc, folderId: old.folderId, isDeleted: old.isDeleted } : doc;
+      Promise.all([
+        getAllDocuments(),
+        // The vault is secondary: if it fails, still show the active archive.
+        getDeletedDocuments().catch((): ApiDocument[] => []),
+      ])
+        .then(([active, deleted]) => {
+          const fresh = [...active, ...deleted].map(apiDocumentToArchive);
 
           setDocuments((prev) => {
             const local = new Map(prev.map((d) => [d.id, d]));
-            return fresh.map((d) => keepLocal(d, local.get(d.id)));
+            return fresh.map((d) => keepFolder(d, local.get(d.id)));
           });
-          // keep the selected document in sync; select the first one initially
+          // keep the selected document in sync; select the first active one initially
           setSelectedDoc((prev) => {
-            if (!prev) return fresh[0] ?? null;
+            if (!prev) return fresh.find((d) => !d.isDeleted) ?? null;
             const match = fresh.find((d) => d.id === prev.id);
-            return match ? keepLocal(match, prev) : prev;
+            return match ? keepFolder(match, prev) : prev;
           });
           setDocumentsError(null);
         })
-        .catch((err) => {
-          setDocumentsError(err instanceof Error ? err.message : "Could not load documents");
-        })
+        .catch((err) => setDocumentsError(errorMessage(err)))
         .finally(() => setIsLoadingDocuments(false)),
     []
   );
@@ -79,8 +101,42 @@ export function useDocumentsManager() {
   // Soft-delete toggle mode
   const [isDeletedMode, setIsDeletedMode] = useState<boolean>(false);
 
-  // Snackbar feedback
-  const [snackbarMessage, setSnackbarMessage] = useState<string | null>(null);
+  // ---------- Visibility rules (the single source of truth for "active" vs "vault") ----------
+
+  const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+
+  // True when the folder or any of its ancestors is soft-deleted.
+  // Deleting a folder hides everything under it without rewriting each document's own
+  // deleted state, so restoring the folder can't resurrect individually deleted records.
+  const isFolderHidden = useCallback(
+    (folderId: string | null | undefined) => {
+      const visited = new Set<string>();
+      let id = folderId ?? null;
+      while (id && !visited.has(id)) {
+        visited.add(id); // guards against a parentId cycle
+        const folder = folderById.get(id);
+        if (!folder) return false;
+        if (folder.isDeleted) return true;
+        id = folder.parentId;
+      }
+      return false;
+    },
+    [folderById]
+  );
+
+  // Active mode: not deleted and not inside a deleted folder.
+  // Vault mode: documents deleted on the server, and folders deleted directly.
+  const visibleDocuments = useMemo(
+    () =>
+      documents.filter((d) =>
+        isDeletedMode ? Boolean(d.isDeleted) : !d.isDeleted && !isFolderHidden(d.folderId)
+      ),
+    [documents, isDeletedMode, isFolderHidden]
+  );
+  const visibleFolders = useMemo(
+    () => folders.filter((f) => (isDeletedMode ? Boolean(f.isDeleted) : !isFolderHidden(f.id))),
+    [folders, isDeletedMode, isFolderHidden]
+  );
 
   // Soft-deleted counts
   const deletedDocCount = useMemo(
@@ -95,17 +151,16 @@ export function useDocumentsManager() {
 
   // Clearance counts
   const clearanceCounts = useMemo(() => {
-    const pool = documents.filter((d) =>
-      isDeletedMode ? Boolean(d.isDeleted) : !d.isDeleted
-    );
+    const countOf = (clearance: string) =>
+      visibleDocuments.filter((d) => d.clearance === clearance).length;
     return {
-      All: pool.length,
-      Public: pool.filter((d) => d.clearance === "Public").length,
-      Internal: pool.filter((d) => d.clearance === "Internal").length,
-      Restricted: pool.filter((d) => d.clearance === "Restricted").length,
-      Confidential: pool.filter((d) => d.clearance === "Confidential").length,
+      All: visibleDocuments.length,
+      Public: countOf("Public"),
+      Internal: countOf("Internal"),
+      Restricted: countOf("Restricted"),
+      Confidential: countOf("Confidential"),
     };
-  }, [documents, isDeletedMode]);
+  }, [visibleDocuments]);
 
   // Folder navigation helper with URL query sync
   const navigateToFolder = useCallback((folderId: string | null, pushToHistory = true) => {
@@ -177,10 +232,7 @@ export function useDocumentsManager() {
   const filteredDocuments = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
 
-    const matches = documents.filter((doc) => {
-      const matchesDeleted = isDeletedMode ? Boolean(doc.isDeleted) : !doc.isDeleted;
-      if (!matchesDeleted) return false;
-
+    const matches = visibleDocuments.filter((doc) => {
       const matchesSearch =
         !query ||
         doc.title.toLowerCase().includes(query) ||
@@ -229,7 +281,7 @@ export function useDocumentsManager() {
       }
     });
   }, [
-    documents,
+    visibleDocuments,
     searchQuery,
     selectedCabinet,
     selectedFileType,
@@ -237,22 +289,18 @@ export function useDocumentsManager() {
     fromDate,
     toDate,
     sortBy,
-    isDeletedMode,
   ]);
 
   const isSearchActive = searchQuery.trim().length > 0;
 
   // Subfolders of the active folder
   const currentSubfolders = useMemo(() => {
-    const activeFolderPool = folders.filter((f) =>
-      isDeletedMode ? Boolean(f.isDeleted) : !f.isDeleted
-    );
     if (isSearchActive) {
       const q = searchQuery.toLowerCase();
-      return activeFolderPool.filter((f) => f.name.toLowerCase().includes(q));
+      return visibleFolders.filter((f) => f.name.toLowerCase().includes(q));
     }
-    return activeFolderPool.filter((f) => f.parentId === currentFolderId);
-  }, [folders, currentFolderId, isSearchActive, searchQuery, isDeletedMode]);
+    return visibleFolders.filter((f) => f.parentId === currentFolderId);
+  }, [visibleFolders, currentFolderId, isSearchActive, searchQuery]);
 
   // Files of the active folder
   const currentFiles = useMemo(() => {
@@ -280,19 +328,15 @@ export function useDocumentsManager() {
 
   // Item Count in a folder
   const getFolderItemCount = useCallback(
-    (folderId: string) => {
-      const childF = folders.filter(
-        (f) => f.parentId === folderId && (isDeletedMode ? Boolean(f.isDeleted) : !f.isDeleted)
-      ).length;
-      const childDocs = documents.filter(
-        (d) => d.folderId === folderId && (isDeletedMode ? Boolean(d.isDeleted) : !d.isDeleted)
-      ).length;
-      return childF + childDocs;
-    },
-    [folders, documents, isDeletedMode]
+    (folderId: string) =>
+      visibleFolders.filter((f) => f.parentId === folderId).length +
+      visibleDocuments.filter((d) => d.folderId === folderId).length,
+    [visibleFolders, visibleDocuments]
   );
 
-  // Folder Actions
+  // ---------- Folder actions ----------
+  // Folders are frontend-only until a folders API exists; these only change local state.
+
   const handleCreateFolder = useCallback(
     (name: string, color: string) => {
       const newFolder: ArchiveFolder = {
@@ -304,104 +348,104 @@ export function useDocumentsManager() {
         createdAt: dayjs().format("YYYY-MM-DD"),
       };
       setFolders((prev) => [...prev, newFolder]);
-      setSnackbarMessage(`Created folder "${name}"`);
+      notify(`Created folder "${name}"`);
     },
-    [currentFolderId]
+    [currentFolderId, notify]
   );
 
-  const handleRenameFolder = useCallback((folder: ArchiveFolder, newName: string) => {
-    setFolders((prev) => prev.map((f) => (f.id === folder.id ? { ...f, name: newName } : f)));
-    setSnackbarMessage(`Renamed folder to "${newName}"`);
-  }, []);
+  const handleRenameFolder = useCallback(
+    (folder: ArchiveFolder, newName: string) => {
+      setFolders((prev) => prev.map((f) => (f.id === folder.id ? { ...f, name: newName } : f)));
+      notify(`Renamed folder to "${newName}"`);
+    },
+    [notify]
+  );
 
+  // True when `folderId` is `ancestorId` itself or somewhere below it
+  const isInsideFolder = useCallback(
+    (folderId: string | null, ancestorId: string) => {
+      const visited = new Set<string>();
+      let id = folderId;
+      while (id && !visited.has(id)) {
+        if (id === ancestorId) return true;
+        visited.add(id);
+        id = folderById.get(id)?.parentId ?? null;
+      }
+      return false;
+    },
+    [folderById]
+  );
+
+  // Only the folder is flagged; its subfolders and documents are hidden by `isFolderHidden`.
   const handleDeleteFolder = useCallback(
     (folder: ArchiveFolder) => {
-      const timestamp = dayjs().format("YYYY-MM-DD");
       setFolders((prev) =>
         prev.map((f) =>
-          f.id === folder.id ? { ...f, isDeleted: true, deletedAt: timestamp, deletedBy: "User" } : f
+          f.id === folder.id
+            ? { ...f, isDeleted: true, deletedAt: dayjs().format("YYYY-MM-DD") }
+            : f
         )
       );
-      setDocuments((prev) =>
-        prev.map((doc) =>
-          doc.folderId === folder.id
-            ? {
-                ...doc,
-                isDeleted: true,
-                deletedAt: timestamp,
-                deletedBy: "User",
-                deletionReason: `Folder "${folder.name}" soft-deleted`,
-              }
-            : doc
-        )
-      );
-      if (currentFolderId === folder.id) {
+      if (isInsideFolder(currentFolderId, folder.id)) {
         navigateToFolder(folder.parentId, false);
       }
-      setSnackbarMessage(`Soft-deleted folder "${folder.name}" to Retention Vault`);
+      notify(`Moved folder "${folder.name}" to the Retention Vault`);
     },
-    [currentFolderId, navigateToFolder]
+    [currentFolderId, isInsideFolder, navigateToFolder, notify]
   );
 
-  const handleRestoreFolder = useCallback((folder: ArchiveFolder) => {
-    setFolders((prev) =>
-      prev.map((f) =>
-        f.id === folder.id
-          ? { ...f, isDeleted: false, deletedAt: undefined, deletedBy: undefined }
-          : f
-      )
-    );
-    setDocuments((prev) =>
-      prev.map((doc) =>
-        doc.folderId === folder.id
-          ? {
-              ...doc,
-              isDeleted: false,
-              deletedAt: undefined,
-              deletedBy: undefined,
-              deletionReason: undefined,
-            }
-          : doc
-      )
-    );
-    setSnackbarMessage(`Restored folder "${folder.name}" to active archive`);
+  // Records deleted individually stay deleted: they keep their own server-side state.
+  const handleRestoreFolder = useCallback(
+    (folder: ArchiveFolder) => {
+      setFolders((prev) =>
+        prev.map((f) =>
+          f.id === folder.id ? { ...f, isDeleted: false, deletedAt: undefined } : f
+        )
+      );
+      notify(`Restored folder "${folder.name}" to the active archive`);
+    },
+    [notify]
+  );
+
+  // ---------- Document actions (persisted through the API) ----------
+  // The UI changes only after the server confirms, so the screen never shows a state the
+  // database doesn't have. Who deleted it and when is the server's job, not the client's.
+
+  const setDocumentDeleted = useCallback((id: ArchiveDocument["id"], isDeleted: boolean) => {
+    setDocuments((prev) => prev.map((d) => (d.id === id ? { ...d, isDeleted } : d)));
   }, []);
 
-  const handleRestoreDocument = useCallback((doc: ArchiveDocument) => {
-    setDocuments((prev) =>
-      prev.map((d) =>
-        d.id === doc.id
-          ? {
-              ...d,
-              isDeleted: false,
-              deletedAt: undefined,
-              deletedBy: undefined,
-              deletionReason: undefined,
-            }
-          : d
-      )
-    );
-    setSnackbarMessage(`Restored "${doc.title}" to active archive`);
-  }, []);
+  const handleDeleteDocument = useCallback(
+    async (doc: ArchiveDocument) => {
+      if (typeof doc.id !== "number") {
+        notify("This record is still being archived. Try again once it finishes.", "info");
+        return;
+      }
+      try {
+        await deleteDocument(doc.id);
+        setDocumentDeleted(doc.id, true);
+        setSelectedDoc((prev) => (prev?.id === doc.id ? null : prev));
+        notify(`Moved "${doc.title}" to the Retention Vault`);
+      } catch (err) {
+        notify(`Could not delete "${doc.title}": ${errorMessage(err)}`, "error");
+      }
+    },
+    [notify, setDocumentDeleted]
+  );
 
-  const handleDeleteDocument = useCallback((doc: ArchiveDocument) => {
-    const timestamp = dayjs().format("YYYY-MM-DD");
-    setDocuments((prev) =>
-      prev.map((d) =>
-        d.id === doc.id
-          ? {
-              ...d,
-              isDeleted: true,
-              deletedAt: timestamp,
-              deletedBy: "User",
-              deletionReason: "Manual soft-deletion by archivist",
-            }
-          : d
-      )
-    );
-    setSelectedDoc((prev) => (prev?.id === doc.id ? null : prev));
-    setSnackbarMessage(`Soft-deleted "${doc.title}" to Retention Vault`);
-  }, []);
+  const handleRestoreDocument = useCallback(
+    async (doc: ArchiveDocument) => {
+      if (typeof doc.id !== "number") return; // only server records can be in the vault
+      try {
+        await restoreDocument(doc.id, doc.title);
+        setDocumentDeleted(doc.id, false);
+        notify(`Restored "${doc.title}" to the active archive`);
+      } catch (err) {
+        notify(`Could not restore "${doc.title}": ${errorMessage(err)}`, "error");
+      }
+    },
+    [notify, setDocumentDeleted]
+  );
 
   const handleResetFilters = useCallback(() => {
     setSearchQuery("");
@@ -442,14 +486,16 @@ export function useDocumentsManager() {
     [currentFolderId, refreshDocuments]
   );
 
+  // Raw setters are deliberately not exported: every change goes through a handler,
+  // so document state can't drift from the server.
   return {
     documents,
-    setDocuments,
     isLoadingDocuments,
     documentsError,
     refreshDocuments,
     folders,
-    setFolders,
+    visibleDocuments,
+    visibleFolders,
     currentFolderId,
     currentFolder,
     breadcrumbTrail,
@@ -482,8 +528,9 @@ export function useDocumentsManager() {
     currentFiles,
     getFolderItemCount,
     isFilterActive,
-    snackbarMessage,
-    setSnackbarMessage,
+    notice,
+    notify,
+    dismissNotice,
     navigateToFolder,
     handleCreateFolder,
     handleRenameFolder,
