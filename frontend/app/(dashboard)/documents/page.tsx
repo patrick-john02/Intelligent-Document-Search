@@ -25,10 +25,7 @@ import { ArchiveDocument, ArchiveFolder } from "@/components/documents/types";
 
 // Modular Document Page Components
 import DocumentsHeaderBar from "@/components/documents/DocumentsHeaderBar";
-import DocumentsDeletedVaultBanner from "@/components/documents/DocumentsDeletedVaultBanner";
-
 import DocumentsToolbar from "@/components/documents/DocumentsToolbar";
-import DocumentSelectionBanner from "@/components/documents/DocumentSelectionBanner";
 import FileExplorerSidebar from "@/components/documents/FileExplorerSidebar";
 import DocumentsExplorerView from "@/components/documents/DocumentsExplorerView";
 import DocumentIntelligencePane, { IntelligenceTab } from "@/components/documents/DocumentIntelligencePane";
@@ -272,6 +269,8 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
             isIntelligenceOpen={isIntelligenceOpen}
             intelligenceTab={intelligenceTab}
             onToggleInspector={handleToggleInspector}
+            selectedDoc={selectedDoc}
+            onAskAi={handleOpenMayumi}
             isDeletedMode={isDeletedMode}
             totalDeletedCount={totalDeletedCount}
             onToggleDeletedMode={() => setIsDeletedMode((prev) => !prev)}
@@ -279,14 +278,6 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
             isSidebarOpen={isSidebarOpen}
             onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)}
           />
-
-          {/* Ambient Banner when in Soft-Deleted Records Vault Mode */}
-          {isDeletedMode && (
-            <DocumentsDeletedVaultBanner
-              totalDeletedCount={totalDeletedCount}
-              onExitDeletedMode={() => setIsDeletedMode(false)}
-            />
-          )}
 
           {/* Drive-Style Search & Quick Filters Toolbar */}
           <DocumentsToolbar
@@ -306,17 +297,6 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
             isFilterActive={isFilterActive}
             onResetFilters={handleResetFilters}
           />
-
-          {/* Contextual Selection Banner */}
-          {selectedDoc && (
-            <DocumentSelectionBanner
-              selectedDoc={selectedDoc}
-              showInspector={isIntelligenceOpen && intelligenceTab === "dossier"}
-              onToggleInspector={handleToggleInspector}
-              onAskAi={(doc) => handleOpenMayumi(doc)}
-              onDeselect={() => setSelectedDoc(null)}
-            />
-          )}
 
           {/* 3-Pane Workspace Container */}
           <Box

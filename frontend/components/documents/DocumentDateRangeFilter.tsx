@@ -73,7 +73,7 @@ export default function DocumentDateRangeFilter({
               sx: {
                 width: { xs: 125, sm: 135 },
                 "& .MuiOutlinedInput-root": {
-                  height: 34,
+                  height: 36, // match the other toolbar controls
                   fontSize: "0.8rem",
                   borderRadius: 1,
                   bgcolor: "background.paper",
@@ -121,7 +121,7 @@ export default function DocumentDateRangeFilter({
               sx: {
                 width: { xs: 125, sm: 135 },
                 "& .MuiOutlinedInput-root": {
-                  height: 34,
+                  height: 36, // match the other toolbar controls
                   fontSize: "0.8rem",
                   borderRadius: 1,
                   bgcolor: "background.paper",
