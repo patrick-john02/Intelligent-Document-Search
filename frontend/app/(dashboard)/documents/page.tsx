@@ -61,6 +61,8 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
     documentsError,
     refreshDocuments,
     folders,
+    visibleDocuments,
+    visibleFolders,
     currentFolderId,
     currentFolder,
     breadcrumbTrail,
@@ -91,8 +93,9 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
     currentFiles,
     getFolderItemCount,
     isFilterActive,
-    snackbarMessage,
-    setSnackbarMessage,
+    notice,
+    notify,
+    dismissNotice,
     navigateToFolder,
     handleCreateFolder,
     handleRenameFolder,
@@ -137,12 +140,30 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
     setFolderMenuTarget(folder);
   };
 
-  const handleCopyText = (text: string, label: string) => {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(text);
-      setSnackbarMessage(`Copied ${label}: "${text}"`);
-    }
+  // Report success only after the browser confirms the copy (it can be denied).
+  const handleCopyText = async (text: string, label: string) => {
     setMenuAnchorEl(null);
+    if (!navigator.clipboard) {
+      notify("Clipboard is not available in this browser", "error");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      notify(`Copied ${label} to clipboard`);
+    } catch {
+      notify(`Could not copy ${label}`, "error");
+    }
+  };
+
+  // Files dropped while the upload dialog is open are added to the staged ones (deduplicated)
+  const stageDroppedFiles = (files: File[]) => {
+    const fileKey = (f: File) => `${f.name}:${f.size}:${f.lastModified}`;
+    setDroppedFiles((prev) => {
+      const base = isUploadOpen ? prev : [];
+      const seen = new Set(base.map(fileKey));
+      return [...base, ...files.filter((f) => !seen.has(fileKey(f)))];
+    });
+    setIsUploadOpen(true);
   };
 
   const handleToggleInspector = () => {
@@ -207,7 +228,7 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
         setIntelligenceTab("dossier");
       }
     },
-    (message) => setSnackbarMessage(message)
+    (message) => notify(message, "error")
   );
 
   return (
@@ -310,8 +331,8 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
           >
             {/* 1. Left Collapsible File Explorer Sidebar */}
             <FileExplorerSidebar
-              documents={documents.filter((d) => (isDeletedMode ? Boolean(d.isDeleted) : !d.isDeleted))}
-              folders={folders.filter((f) => (isDeletedMode ? Boolean(f.isDeleted) : !f.isDeleted))}
+              documents={visibleDocuments}
+              folders={visibleFolders}
               currentFolderId={currentFolderId}
               onSelectFolder={(folderId) => navigateToFolder(folderId)}
               selectedCategory={currentFolder ? currentFolder.name : "All"}
@@ -343,9 +364,8 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
               onDrop={(e) => {
                 e.preventDefault();
                 setIsWorkspaceDragOver(false);
-                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                  setDroppedFiles(Array.from(e.dataTransfer.files));
-                  setIsUploadOpen(true);
+                if (e.dataTransfer.files.length > 0) {
+                  stageDroppedFiles(Array.from(e.dataTransfer.files));
                 }
               }}
               sx={{
@@ -376,7 +396,7 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
                     justifyContent: "center",
                     gap: 1.5,
                     pointerEvents: "none",
-                    boxShadow: "0 8px 32px rgba(6, 182, 212, 0.2)",
+                    boxShadow: (theme) => `0 8px 32px ${alpha(theme.palette.primary.main, 0.2)}`,
                   }}
                 >
                   <Box
@@ -384,7 +404,7 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
                       width: 64,
                       height: 64,
                       borderRadius: "50%",
-                      bgcolor: alpha("#06B6D4", 0.12),
+                      bgcolor: (theme) => alpha(theme.palette.primary.main, 0.12),
                       color: "primary.main",
                       display: "flex",
                       alignItems: "center",
@@ -454,10 +474,7 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
           anchorEl={menuAnchorEl}
           document={menuDoc}
           onClose={() => setMenuAnchorEl(null)}
-          onViewDetails={(doc) => {
-            setSelectedDoc(doc);
-            handleOpenDossier(doc);
-          }}
+          onViewDetails={handleOpenDossier}
           onAskAi={(doc) => handleOpenMayumi(doc)}
           onCopyText={handleCopyText}
           isDeletedMode={isDeletedMode}
@@ -506,19 +523,23 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
         />
 
         {/* Action Feedback Snackbar */}
+        {/* key restarts the auto-hide timer when a new notice replaces the current one */}
         <Snackbar
-          open={Boolean(snackbarMessage)}
-          autoHideDuration={snackbarMessage?.startsWith("Upload failed") ? 8000 : 3000}
-          onClose={() => setSnackbarMessage(null)}
+          key={notice?.message}
+          open={Boolean(notice)}
+          autoHideDuration={notice?.severity === "error" ? 8000 : 3000}
+          onClose={(_, reason) => {
+            if (reason !== "clickaway") dismissNotice();
+          }}
           anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
         >
           <Alert
-            onClose={() => setSnackbarMessage(null)}
-            severity={snackbarMessage?.startsWith("Upload failed") ? "error" : "success"}
+            onClose={dismissNotice}
+            severity={notice?.severity ?? "success"}
             variant="filled"
             sx={{ width: "100%", borderRadius: 1.5, fontSize: "0.82rem" }}
           >
-            {snackbarMessage}
+            {notice?.message}
           </Alert>
         </Snackbar>
 
@@ -531,9 +552,8 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
           }}
           onStartArchiving={(files, config) => {
             startArchiving(files, config);
-            setSnackbarMessage(
-              `Ingestion started: ${files.length} record(s) queued for Alon's archiving pipeline.`
-            );
+            // "info", not "success": nothing has been archived yet, only queued
+            notify(`${files.length} record(s) queued for Alon's archiving pipeline.`, "info");
           }}
           currentFolder={currentFolder}
           breadcrumbTrail={breadcrumbTrail}

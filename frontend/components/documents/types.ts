@@ -68,3 +68,11 @@ export interface ArchiveFolder {
   deletedAt?: string;
   deletedBy?: string;
 }
+
+// Snackbar feedback. Severity is explicit so the UI never guesses it from the message text.
+export type NoticeSeverity = "success" | "error" | "info";
+
+export interface Notice {
+  message: string;
+  severity: NoticeSeverity;
+}

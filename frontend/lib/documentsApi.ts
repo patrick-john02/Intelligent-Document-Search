@@ -102,6 +102,27 @@ export const getAllDocuments = () => api.get<ApiDocument[]>("/documents/all");
 
 export const getDocument = (documentId: number) => api.get<ApiDocument>(`/documents/${documentId}`);
 
+// ---------- Soft delete / Retention Vault ----------
+
+// Matches DocumentDeleteSchema
+export interface DocumentMutationResult {
+  message: string;
+  id: number;
+}
+
+// GET /api/documents/deleted-records (all deleted docs for admins, own docs otherwise)
+export const getDeletedDocuments = () => api.get<ApiDocument[]>("/documents/deleted-records");
+
+// DELETE /api/documents/{id}/delete: soft-deletes (sets is_deleted); owner or admin only
+export const deleteDocument = (documentId: number) =>
+  api.delete<DocumentMutationResult>(`/documents/${documentId}/delete`);
+
+// POST /api/documents/{id}/deleted-records?title=...: restores a soft-deleted document
+export const restoreDocument = (documentId: number, title: string) =>
+  api.post<DocumentMutationResult>(
+    `/documents/${documentId}/deleted-records?title=${encodeURIComponent(title)}`
+  );
+
 // The download endpoint returns a file (not JSON) and needs the auth header,
 // so it can't be a plain <a href>. Fetch it as a Blob instead.
 export async function downloadDocumentVersion(versionId: number): Promise<Blob> {
