@@ -3,25 +3,26 @@ from __future__ import annotations
 import json
 import logging
 import re
+import asyncio
+import threading
+
 from typing import Any
+
 
 import httpx
 from core.configurations import app_settings, ollama_url
 
 logger = logging.getLogger(__name__)
 
-
 class QwenReranker:
-
-
-
     def __init__(
         self,
         model_name: str | None = None,
         base_url: str | None = None,
         timeout: float = 30.0,
     ) -> None:
-        self.model_name = model_name or getattr(app_settings, "RERANKER_MODEL", "qwen2.5:1.5b-instruct")
+        # self.model_name = model_name or getattr(app_settings, "RERANKER_MODEL", "qwen2.5:1.5b-instruct")
+        self.model_name = model_name or app_settings.QWEN_RERANKER_MODEL
         self.base_url = (base_url or ollama_url).rstrip("/")
         self.timeout = timeout
 
@@ -159,8 +160,65 @@ class QwenReranker:
                     pass
         return scores
 
+def _rerank_text(candidate: dict[str, Any]) -> str:
+    title = (candidate.get("section_title") or "").strip()
+    content = (candidate.get("content") or "").strip()
+    return f"{title}\n{content}" if title else content
 
 
+class CrossEncoderReranker:
+    def __init__(self, model_name: str, max_length: int = 512, device: str | None = None) -> None:
+        self.model_name = model_name
+        self.max_length = max_length
+        self.device = device
+        self._model = None
+        self._lock = threading.Lock()
+
+    def _get_model(self):
+        if self._model is None:
+            with self._lock:
+                if self._model is None:
+                    from sentence_transformers import CrossEncoder
+                    self._model = CrossEncoder(
+                        self.model_name, max_length=self.max_length, device=self.device
+                    )
+        return self._model
+
+    def _score(self, query: str, texts: list[str]) -> list[float]:
+        pairs = [(query, t) for t in texts]
+        scores = self._get_model().predict(pairs, batch_size=8, show_progress_bar=False)
+        return [float(s) for s in scores]
+
+    async def rerank(
+        self, query: str, candidates: list[dict[str, Any]], top_k: int = 5
+    ) -> list[dict[str, Any]]:
+        if not candidates:
+            return []
+        if not app_settings.RERANKER_ENABLED or len(candidates) <= 1:
+            return candidates[:top_k]
+        try:
+            texts = [_rerank_text(c) for c in candidates]
+            scores = await asyncio.to_thread(self._score, query, texts)
+        except Exception as e:
+            logger.warning(f"[CrossEncoderReranker] Reranking failed ({e}); falling back to RRF ranking.")
+            return candidates[:top_k]
+
+        results = [{**c, "rerank_score": s} for c, s in zip(candidates, scores)]
+        results.sort(key=lambda c: c["rerank_score"], reverse=True)
+        return results[:top_k]
 
 
-reranker = QwenReranker()
+def build_reranker():
+    if app_settings.RERANKER_BACKEND == "qwen":
+        return QwenReranker()
+    return CrossEncoderReranker(
+        model_name=app_settings.CROSS_ENCODER_MODEL,
+        max_length=app_settings.CROSS_ENCODER_MAX_LENGTH,
+        device=app_settings.CROSS_ENCODER_DEVICE,
+    )
+
+
+reranker = build_reranker()
+
+# reranker = QwenReranker()
+

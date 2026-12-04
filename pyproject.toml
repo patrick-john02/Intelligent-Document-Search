@@ -41,6 +41,7 @@ dependencies = [
     "python-pptx>=1.0.2",
     "rapidocr-onnxruntime>=1.4.4",
     "scikit-learn>=1.9.1",
+    "sentence-transformers>=6.3.0",
     "seqeval>=1.2.2",
     "sqlalchemy>=2.0.51",
     "tavily-python>=0.7.26",

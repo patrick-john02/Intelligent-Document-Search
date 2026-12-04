@@ -53,6 +53,24 @@ def count_tokens(text: str) -> int:
     # Basic word approximation fallback if tokenizer is unavailable
     return len(text.split())
 
+# class TokenSplitter:
+#     def __init__(self, count_tokens: Callable[[str], int], chunk_size: int, overlap: int,
+#                  separators: Sequence[str] = ("\n\n", "\n", ". ", " ", "")) -> None: ...
+        # TODO: reject overlap >= chunk_size (don't silently fix it like line 437-438 does)
+
+    def split_text(self, text: str) -> list[str]: ...
+        # TODO: pick the first separator that occurs in text
+        # TODO: split; keep the separator attached so no characters are lost
+        # TODO: pieces > chunk_size -> recurse with the remaining separators
+        # TODO: merge small pieces greedily up to chunk_size
+        # TODO: start each new chunk with trailing pieces totalling <= overlap
+
+    # TODO tests (write these FIRST, run them against the LangChain splitter too):
+    #   - "".join of chunks minus overlap == original text (nothing lost)
+    #   - every chunk <= chunk_size tokens
+    #   - a single 2,000-token word with no separators still terminates
+    #   - empty string -> []
+
 @dataclass
 class ParentChunk:
     parent_id: str                      
@@ -68,8 +86,6 @@ class ParentChunk:
 
 @dataclass
 class FileChunk:
-
-
     content: str
     document_id: int
     document_version_id: int

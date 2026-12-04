@@ -7,6 +7,7 @@ from rag.classification.store import confirm_classification
 from rag.pipeline import reindex_from_checkpoint
 from fastapi_pagination import Page, add_pagination, paginate
 from sqlalchemy import select, desc, func, update, or_
+from core.configurations import app_settings
 from fastapi.concurrency import run_in_threadpool
 from rag.pipeline import start_ingestion_pipeline
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -48,7 +49,8 @@ from core.security import(
 
 load_dotenv()
 
-document_path = Path(os.getenv("DOCUMENT_PATH", "./documents/"))
+# document_path = Path(os.getenv("DOCUMENT_PATH", "./documents/"))
+STORAGE_DIRECTORY = Path(app_settings.DOCUMENT_PATH)
 
 manila_tz = ZoneInfo("Asia/Manila")
 
@@ -60,7 +62,7 @@ add_pagination(router)
 class ClassificationConfirm(BaseModel):
     label: str
 
-STORAGE_DIRECTORY = Path(os.getenv("DOCUMENT_PATH", "./documents"))
+# STORAGE_DIRECTORY = Path(os.getenv("DOCUMENT_PATH", "./documents"))
 ALLOWED_EXTENSIONS = {
     'pdf', 'doc', 'docx', 'ppt', 'xlsx', 'xls', 'txt', 'csv',
     'png', 'jpg', 'jpeg', 'webp', 'tiff', 'bmp'

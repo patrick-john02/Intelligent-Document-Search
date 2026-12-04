@@ -1,6 +1,6 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from dotenv import load_dotenv 
-# from langchain_ollama.chat_models import ChatOllama
+from typing import Literal
 from langchain_groq.chat_models import ChatGroq
 from langchain_google_genai.chat_models import ChatGoogleGenerativeAI
 from langchain_ollama import OllamaEmbeddings
@@ -29,10 +29,14 @@ class AppSettings(BaseSettings):
     VISION_LLM: str = "qwen2-vl:7b"
     EMBEDDING_MODEL: str = "nomic-embed-text"
     EMBEDDING_TOKENIZER: str = "nomic-ai/nomic-embed-text-v1.5"
-    RERANKER_MODEL: str = "qwen2.5:1.5b-instruct"
     RERANKER_ENABLED: bool = True
+    RERANKER_BACKEND: Literal["cross_encoder", "qwen"] = "cross_encoder"
+    CROSS_ENCODER_MODEL: str = "BAAI/bge-reranker-v2-m3"
+    CROSS_ENCODER_MAX_LENGTH: int = 512
+    CROSS_ENCODER_DEVICE: str | None = None        # None = auto-detect (CPU for your current torch build)
+    QWEN_RERANKER_MODEL: str = "qwen2.5:1.5b-instruct"
     RERANKER_CANDIDATE_POOL: int = 20
-    RERANKER_TOP_K: int = 5
+    # RERANKER_TOP_K: int = 3
     DOCUMENT_PATH: str = "./documents/"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -60,7 +64,7 @@ chat_model = ChatGroq(
 
 supervisor_model = ChatGoogleGenerativeAI(
     model=app_settings.GEMINI_MODEL,
-    api_key=app_settings.GEMINI,
+    api_key=app_settings.GOOGLE_API_KEY,
     temperature=0.1, #indicates a highly deterministic, precise, and conservative output setting
     reasoning_effort="low",
     max_tokens=2048, #enough headroom for cited markdown answers
@@ -88,7 +92,7 @@ class NomicOllamaEmbeddings(OllamaEmbeddings):
     def embed_documents(self, texts: list[str])->list[list[float]]:
         return super().embed_documents([self.document_prefix + t for t in texts])
     
-    def embed_query(self, text:list[str])->list[list[float]]:
+    def embed_query(self, text:str)->list[float]:
         return super().embed_documents([self.query_prefix + text])[0]
     
     async def aembed_documents(self, texts:list[str])->list[list[float]]:
