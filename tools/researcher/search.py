@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from core.dependencies import SessionLocal
-from tools.access.permissions import current_allowed_clearance, get_user_clearance_levels
+from tools.access.permissions import current_allowed_clearance, get_user_clearance_levels, scope_to_targets
 from tools.analysis.fetch import UNVERIFIED_NOTE
 from tools.documents.search import (
     current_user_context,
@@ -347,6 +347,7 @@ async def lookup_reference_tool(
     version_ids = await resolve_authorized_version_ids(
         allowed_clearance_levels=_effective_clearances(),
         include_historical=include_historical,
+        document_ids=scope_to_targets(None),   # @-targeted docs only (None = whole archive)
         doc_type=normalize_doc_type(doc_type),
     )
     if not version_ids:

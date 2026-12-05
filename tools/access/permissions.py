@@ -4,10 +4,14 @@ from api.models.enums.docs import ClearanceLevel, CLEARANCE_ORDER, get_subordina
 
 from contextvars import ContextVar
 from typing import Optional, List
-from sqlalchemy import String, cast, func
+from sqlalchemy import String, cast, func, true
 from api.models.document import DocumentModel
 
 current_allowed_clearance: ContextVar[Optional[List[str]]] = ContextVar("current_allowed_clearance", default=None)
+
+# Documents the user @-targeted in THIS chat request. When set, content tools may only read these.
+# Set per request in chat_view (like clearance); unset (None) everywhere else, e.g. archiving runs.
+current_target_doc_ids: ContextVar[Optional[List[int]]] = ContextVar("current_target_doc_ids", default=None)
 
 
 def active_clearance_levels()->list[str]:
@@ -17,6 +21,25 @@ def active_clearance_levels()->list[str]:
 
 def clearance_filter(levels:list[str] | None=None):
     return func.lower(cast(DocumentModel.clearance_level, String)).in_(levels or active_clearance_levels())
+
+
+def target_filter():
+    """SQL condition limiting documents to the @-targeted ones (no-op when nothing is targeted)."""
+    targets = current_target_doc_ids.get()
+    return DocumentModel.id.in_(targets) if targets else true()
+
+
+def scope_to_targets(document_ids: Optional[List[int]]) -> Optional[List[int]]:
+    """Restrict requested document IDs to the @-targeted ones. Without targets, returns the request unchanged.
+    If the agent asked for no IDs, or only non-targeted IDs, the targets are used instead."""
+    targets = current_target_doc_ids.get()
+    if not targets:
+        return document_ids
+    if document_ids:
+        allowed = [i for i in document_ids if i in targets]
+        if allowed:
+            return allowed
+    return list(targets)
 
 
 

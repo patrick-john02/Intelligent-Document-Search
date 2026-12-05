@@ -11,7 +11,7 @@ from langchain_core.messages import HumanMessage, ToolMessage, AIMessage
 from langchain_core.callbacks import get_usage_metadata_callback
 from langgraph.errors import GraphRecursionError
 
-from tools.access.permissions import get_user_clearance_levels, clearance_filter, current_allowed_clearance
+from tools.access.permissions import get_user_clearance_levels, clearance_filter, current_allowed_clearance, current_target_doc_ids
 from api.models.document import DocumentModel, DocumentVersion
 
 from fastapi.responses import StreamingResponse
@@ -290,6 +290,7 @@ STATUS_LABELS = {
     "ask_researcher": "Searching the archive...",
     "ask_doc_analyst": "Analyzing the document...",
     "ask_records": "Checking archive records...",
+    "ask_reporter": "Preparing the report...",
 }
 
 #Add up all tokens used in one request (supervisor + every specialist + tool LLM calls).
@@ -301,6 +302,27 @@ def _total_tokens(usage_cb)->int:
         return sum(int(u.get("total_tokens", 0)) for u in usage_cb.usage_metadata.values())
     except Exception:
         return 0   # never let bookkeeping break saving the reply
+
+
+#Tokens per model name, e.g. {"gemini-...": 4100, "openai/gpt-oss-...": 2300}.
+#Purpose: see supervisor (Gemini) vs specialists (Groq) cost separately.
+def _tokens_by_model(usage_cb)->dict[str, int]:
+    if not usage_cb:
+        return {}
+    try:
+        return {model: int(u.get("total_tokens", 0)) for model, u in usage_cb.usage_metadata.items()}
+    except Exception:
+        return {}
+
+
+def _log_turn_tokens(conversation_id: int, usage_cb, finalized: bool) -> None:
+    logger.info("[Chat] tokens conv=%s total=%s by_model=%s finalized=%s",
+                conversation_id, _total_tokens(usage_cb), _tokens_by_model(usage_cb), finalized)
+
+
+#True when the reply was a specialist's answer forwarded by the `finalize` node (no extra supervisor call).
+def _is_finalized(msg) -> bool:
+    return isinstance(msg, AIMessage) and bool(msg.response_metadata.get("finalized"))
 
 #Collect the cited sources from THIS turn only (tool results after the last human message).
 #Purpose: return the documents the answer was based on, as structured data.
@@ -416,8 +438,10 @@ async def talk_to_ai(
     conversation, user_message, initial_state, config, allowed_levels = await _prepare_turn(payload, db, current_user)
 
     token = current_allowed_clearance.set(allowed_levels)
+    target_token = current_target_doc_ids.set(initial_state["target_ids"] or None)   # @-targets enforced in tools
     sources: list[dict] = []
     usage_cb = None
+    finalized = False
     try:
         async with asyncio.timeout(AGENT_TIMEOUT_SECONDS):
             with get_usage_metadata_callback() as usage_cb:   # counts supervisor + specialists
@@ -425,6 +449,7 @@ async def talk_to_ai(
         msgs = agent_output.get("messages", [])
         ai_content = (msgs[-1].text if msgs else "") or "No response generated."
         sources = _turn_sources(msgs)
+        finalized = bool(msgs) and _is_finalized(msgs[-1])
     except TimeoutError:
         logger.warning("[Chat] Agent timed out (conversation_id=%s)", conversation.id)
         ai_content = "Sorry, that took too long. Please try a more specific question."
@@ -434,9 +459,11 @@ async def talk_to_ai(
         logger.exception("[Chat] Agent failed (conversation_id=%s)", conversation.id)
         ai_content = "Sorry, I couldn't process that request right now. Please try again in a moment."
     finally:
+        current_target_doc_ids.reset(target_token)
         current_allowed_clearance.reset(token)
 
     tokens_used = _total_tokens(usage_cb)
+    _log_turn_tokens(conversation.id, usage_cb, finalized)
     assistant_message = await _save_assistant_message(db, conversation.id, ai_content, tokens_used)
 
     return {
@@ -464,7 +491,9 @@ async def talk_to_ai_stream(
 
     async def event_stream():
         token = current_allowed_clearance.set(allowed_levels)
+        target_token = current_target_doc_ids.set(initial_state["target_ids"] or None)   # @-targets enforced in tools
         final_text, streamed_text, sources, usage_cb = "", "", [], None
+        finalized = False
         ai_content: str | None = None        # stays None if the stream is interrupted
         assistant_message = None
         tokens_used = 0
@@ -498,6 +527,10 @@ async def talk_to_ai_stream(
                                                 final_text = m.text
                                         elif node == "tools" and isinstance(m, ToolMessage) and isinstance(m.artifact, list):
                                             sources.extend(m.artifact)
+                                        elif node == "finalize" and isinstance(m, AIMessage):
+                                            # specialist's answer forwarded as-is (no supervisor tokens to stream)
+                                            final_text, finalized = m.text, True
+                                            yield _sse("token", {"text": m.text})
 
                 ai_content = final_text or streamed_text or "No response generated."
             except TimeoutError:
@@ -512,6 +545,7 @@ async def talk_to_ai_stream(
         finally:
             # Runs on success, error AND interruption (client closed the page / pressed Stop).
             try:
+                current_target_doc_ids.reset(target_token)
                 current_allowed_clearance.reset(token)
             except ValueError:
                 pass  # generator closed from another context (client disconnected)
@@ -525,6 +559,7 @@ async def talk_to_ai_stream(
             with anyio.CancelScope(shield=True):
                 try:
                     tokens_used = _total_tokens(usage_cb)
+                    _log_turn_tokens(conversation_id, usage_cb, finalized)
                     async with SessionLocal() as session:   # fresh session (request session may be closed)
                         assistant_message = await _save_assistant_message(session, conversation_id, ai_content, tokens_used)
                 except Exception:

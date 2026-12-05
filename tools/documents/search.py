@@ -16,7 +16,7 @@ from core.configurations import app_settings
 from rag.reranker import reranker
 from rag.classification.labels import DOC_TYPES
 
-from tools.access.permissions import get_user_clearance_levels, current_allowed_clearance
+from tools.access.permissions import get_user_clearance_levels, current_allowed_clearance, scope_to_targets
 
 logger = logging.getLogger(__name__)
 
@@ -297,7 +297,7 @@ async def search_documents(
     authorized_version_ids = await resolve_authorized_version_ids(
         allowed_clearance_levels=effective_clearances,
         include_historical=include_historical,
-        document_ids=document_ids,
+        document_ids=scope_to_targets(document_ids),   # @-targeted docs only, enforced in code
         doc_type=normalize_doc_type(doc_type),
         year=year,
     )

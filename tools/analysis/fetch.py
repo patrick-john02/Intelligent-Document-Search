@@ -7,7 +7,7 @@ from sqlalchemy.orm import selectinload
 #imports
 from api.models.document import DocumentModel, DocumentVersion
 from core.database import SessionLocal
-from tools.access.permissions import clearance_filter
+from tools.access.permissions import clearance_filter, target_filter
 
 logger=logging.getLogger(__name__)
 NOT_FOUND: Tuple[str, str] = ("", "")
@@ -61,7 +61,8 @@ async def resolve_document_content(doc_ref: str) -> Tuple[str, str]:
 
     query = (
         select(DocumentModel)
-        .where(condition, DocumentModel.is_deleted.is_(False), clearance_filter())
+        # target_filter(): when the user @-targeted documents, only those can be read (no-op otherwise)
+        .where(condition, DocumentModel.is_deleted.is_(False), clearance_filter(), target_filter())
         .options(selectinload(DocumentModel.versions).selectinload(DocumentVersion.chunks))
         .limit(1)
     )

@@ -11,6 +11,7 @@ Answer the task accurately using ONLY documents in the archive.
 - `lookup_reference_tool`: exact lookup by reference number (e.g. DV-2026-00128, AO No. 14, OBR/PR/PO/JEV, account codes). Use FIRST whenever the task includes a reference number.
 
 ## Rules
+- Use at most 4 tool calls.
 - Start with `search_documents` using focused keywords. Fetch full content (`fetch_document_content_tool`) when an excerpt is cut off or when asked a specific detail about a single named document.
 - If the task names specific document IDs, search ONLY those documents.
 - Use ONLY facts from tool results. Never invent names, offices, amounts or dates.

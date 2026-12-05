@@ -1,11 +1,9 @@
 from langgraph.graph import StateGraph, START, END
-# from langgraph.checkpoint.memory import MemorySaver #RAM temporary persistent storage.
 from langgraph.types import RetryPolicy
 from agents.state import SupervisorState
 from langgraph.prebuilt import ToolNode, tools_condition
 
-from tools.registry import ALL_TOOLS
-from agents.nodes import agent_node
+from agents.nodes import agent_node, route_after_tools, finalize_node
 from agents.supervisor_tools import SUPERVISOR_TOOLS
 
 #checkpointers and store
@@ -16,6 +14,8 @@ workflow = StateGraph(SupervisorState)
 #reasoning Node(LLM thinks, decides tools or answer)
 workflow.add_node("agent_node", agent_node, retry_policy=RetryPolicy(max_attempts=3))
 workflow.add_node("tools", ToolNode(SUPERVISOR_TOOLS))
+#direct answer: forwards a single specialist's final answer without another LLM call
+workflow.add_node("finalize", finalize_node)
 
 workflow.add_edge(START, "agent_node")
 workflow.add_conditional_edges(
@@ -26,17 +26,17 @@ workflow.add_conditional_edges(
         END: END
     }
 )
-workflow.add_edge("tools", "agent_node")
+workflow.add_conditional_edges(
+    "tools",
+    route_after_tools,
+    {
+        "finalize": "finalize",
+        "agent_node": "agent_node",
+    }
+)
+workflow.add_edge("finalize", END)
 
-#Compile
-#for now I will use MemorySaver, and soon i will use AsyncPostgresSaver() on production
-# memory = MemorySaver() 
-
-# app = workflow.compile(checkpointer=memory)
 app=workflow.compile(
-    checkpointer=postgres_checkpointer, 
+    checkpointer=postgres_checkpointer,
     store=store
 )
-
-
-

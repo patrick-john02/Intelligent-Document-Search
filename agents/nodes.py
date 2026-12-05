@@ -1,26 +1,33 @@
+import logging
+import time
 from datetime import datetime, timezone, timedelta
 
-from langchain_core.messages import SystemMessage, ToolMessage, HumanMessage, trim_messages
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage, HumanMessage, trim_messages
 from langchain_core.messages.utils import count_tokens_approximately
-from langgraph.store.base import BaseStore
 from sqlalchemy import select
 
 from api.models.document import DocumentModel, DocumentVersion, DocumentCategory
 from core.dependencies import SessionLocal
-from tools.access.permissions import clearance_filter
-from core.configurations import chat_model, supervisor_model
+from tools.access.permissions import clearance_filter, current_allowed_clearance
+from core.configurations import supervisor_model
 from agents.state import SupervisorState
 from agents.supervisor_tools import SUPERVISOR_TOOLS
 from agents.context import SUPERVISOR_SYSTEM_PROMPT
 
+logger = logging.getLogger(__name__)
 
 # model_with_tools = supervisor_model.bind_tools(SUPERVISOR_TOOLS, parallel_tool_calls=False)
 model_with_tools = supervisor_model.bind_tools(SUPERVISOR_TOOLS)
 
-MANILA = timezone(timedelta(hours=8))   
+MANILA = timezone(timedelta(hours=8))
 HISTORY_TOKEN_BUDGET = 6000             # tune to the model's context window / Groq TPM limit
 OLD_TOOL_RESULT_CHARS = 1500            # specialist results from earlier turns get shortened to this
 MAX_SPECIALIST_CALLS = 3                # per user request
+CATEGORIES_TTL_SECONDS = 300            # categories rarely change; avoid a DB query on every supervisor call
+TARGETS_TTL_SECONDS = 60                # covers the repeated agent_node calls within one turn
+
+_categories_cache: tuple[float, list[str]] | None = None
+_targets_cache: dict[tuple, tuple[float, list[tuple[int, str, str]]]] = {}
 
 
 def _last_human_index(messages) -> int:
@@ -43,6 +50,13 @@ async def _load_targets(attachment_ids: list[int]) -> list[tuple[int, str, str]]
     Clearance-filtered (current_allowed_clearance is set per request), so nothing above the user leaks."""
     if not attachment_ids:
         return []
+
+    # cache per (ids, clearance) so the same turn doesn't re-query on every supervisor call
+    key = (tuple(attachment_ids), tuple(current_allowed_clearance.get() or []))
+    cached = _targets_cache.get(key)
+    if cached and time.monotonic() - cached[0] < TARGETS_TTL_SECONDS:
+        return cached[1]
+
     try:
         async with SessionLocal() as session:
             rows = (await session.execute(
@@ -58,23 +72,33 @@ async def _load_targets(attachment_ids: list[int]) -> list[tuple[int, str, str]]
     except Exception:
         return [(i, "", "") for i in attachment_ids]   # fall back to IDs only
     by_id = {r.id: (r.id, r.title, r.file_name) for r in rows}
-    return [by_id[i] for i in attachment_ids if i in by_id]
+    targets = [by_id[i] for i in attachment_ids if i in by_id]
+
+    now = time.monotonic()
+    for k in [k for k, (ts, _) in _targets_cache.items() if now - ts >= TARGETS_TTL_SECONDS]:
+        del _targets_cache[k]   # drop expired entries so the cache can't grow forever
+    _targets_cache[key] = (now, targets)
+    return targets
 
 
 
 async def _load_categories()->list[str]:
     """Active document category names so the supervisor recognizes archive terms without @."""
+    global _categories_cache
+    if _categories_cache and time.monotonic() - _categories_cache[0] < CATEGORIES_TTL_SECONDS:
+        return _categories_cache[1]
 
-    try: 
+    try:
         async with SessionLocal() as session:
             rows = (await session.execute(
                 select(DocumentCategory.name).order_by(DocumentCategory.name)
 
             )).scalars().all()
-        return   [r for r in rows if r]
     except Exception:
-        return []
-    
+        return []   # not cached, so the next call retries
+    categories = [r for r in rows if r]
+    _categories_cache = (time.monotonic(), categories)
+    return categories
 
 
 def _build_prompt(
@@ -132,9 +156,8 @@ def _build_prompt(
     return prompt
 
 
-async def agent_node(state: SupervisorState, store: BaseStore):
+async def agent_node(state: SupervisorState):
     messages = state.get("messages", [])
-    user_id = state.get("user_id")
     current_target_ids = state.get("target_ids") or []
     all_attachment_ids = state.get("attachment_ids") or []
     earlier_ids = [i for i in all_attachment_ids if i not in current_target_ids]
@@ -142,12 +165,6 @@ async def agent_node(state: SupervisorState, store: BaseStore):
     earlier = await _load_targets(earlier_ids)
     categories = await _load_categories()
     prompt = _build_prompt(state, targets, earlier, categories)
-
-    if user_id:
-        # user preferences (preferred response style, departments, ...) — persisted in Postgres store
-        pref_item = await store.aget(("users", str(user_id)), "preferences")
-        if pref_item and pref_item.value:
-            prompt += f"\n\nUser Preferences: {pref_item.value}"
 
     recent = trim_messages(
         _shorten_old_tool_results(messages),
@@ -171,5 +188,44 @@ async def agent_node(state: SupervisorState, store: BaseStore):
         return {"messages": [response]}
 
     response = await model_with_tools.ainvoke([SystemMessage(content=prompt)] + recent)
+
+    # Hard cap in code: one reply can request several (parallel) calls; never run more than the budget.
+    remaining = MAX_SPECIALIST_CALLS - calls_this_turn
+    if len(response.tool_calls) > remaining:
+        logger.info("[Supervisor] trimming %d tool calls to %d (cap %d)",
+                    len(response.tool_calls), remaining, MAX_SPECIALIST_CALLS)
+        response = response.model_copy(update={"tool_calls": response.tool_calls[:remaining]})
+
     return {"messages": [response]}
+
+
+def _last_ai_with_tool_calls(messages) -> int:
+    return max((i for i, m in enumerate(messages) if isinstance(m, AIMessage) and m.tool_calls), default=-1)
+
+
+def route_after_tools(state: SupervisorState) -> str:
+    """Skip the supervisor's rephrasing call when ONE specialist was asked for a final answer and succeeded."""
+    messages = state.get("messages", [])
+    ai_index = _last_ai_with_tool_calls(messages)
+    if ai_index < 0:
+        return "agent_node"
+
+    tool_calls = messages[ai_index].tool_calls
+    results = [m for m in messages[ai_index + 1:] if isinstance(m, ToolMessage)]
+    if (
+        len(tool_calls) == 1
+        and tool_calls[0]["args"].get("final") is True
+        and len(results) == 1
+        and results[0].status != "error"
+        and results[0].text.strip()
+    ):
+        return "finalize"
+    return "agent_node"
+
+
+async def finalize_node(state: SupervisorState):
+    """No LLM call: the specialist's answer becomes the supervisor's reply (AI -> Tool -> AI stays valid)."""
+    last_tool = next(m for m in reversed(state["messages"]) if isinstance(m, ToolMessage))
+    # response_metadata is never sent back to the model; chat_view uses it to log direct answers
+    return {"messages": [AIMessage(content=last_tool.text, response_metadata={"finalized": True})]}
 
