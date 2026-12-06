@@ -24,11 +24,16 @@ class AppSettings(BaseSettings):
     GOOGLE_API_KEY:str
     GEMINI_MODEL: str = "gemini-3.1-flash-lite"
     
-    OLLAMA_BASE_URL: str = "http://localhost:11434"
-    LLM_MODEL: str = "qwen3:8b"
-    VISION_LLM: str = "qwen2-vl:7b"
-    EMBEDDING_MODEL: str = "nomic-embed-text"
-    EMBEDDING_TOKENIZER: str = "nomic-ai/nomic-embed-text-v1.5"
+    # OLLAMA_BASE_URL: str = "http://localhost:11434"
+    # LLM_MODEL: str = "qwen3:8b"
+    # VISION_LLM: str = "qwen2-vl:7b"
+    # EMBEDDING_MODEL: str = "nomic-embed-text"
+
+    EMBEDDING_PROVIDER: str = "@cf/qwen/qwen3-embedding-0.6b"
+
+
+    # EMBEDDING_TOKENIZER: str = "nomic-ai/nomic-embed-text-v1.5"
+    EMBEDDING_TOKENIZER: str = "Qwen/Qwen3-Embedding-0.6B"
     RERANKER_MODEL: str = "qwen2.5:1.5b-instruct"
     RERANKER_ENABLED: bool = True
     RERANKER_CANDIDATE_POOL: int = 20
@@ -98,6 +103,7 @@ class NomicOllamaEmbeddings(OllamaEmbeddings):
         return (await super().aembed_documents([self.query_prefix + text]))[0]
     
 embedding_model = NomicOllamaEmbeddings(
-    model=app_settings.EMBEDDING_MODEL,
+    # model=app_settings.EMBEDDING_MODEL,
+    model=app_settings.EMBEDDING_PROVIDER,
     base_url=ollama_host
 )
