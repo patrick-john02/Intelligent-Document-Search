@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 from core.configurations import app_settings, ollama_url
+from rag.cloudflare_reranker import CloudflareReranker
 
 logger = logging.getLogger(__name__)
 
@@ -162,5 +163,12 @@ class QwenReranker:
 
 
 
-
-reranker = QwenReranker()
+if app_settings.RERANKER_PROVIDER.strip().lower() == "cloudflare":
+    reranker = CloudflareReranker(
+        account_id=app_settings.CLOUDFLARE_ACCOUNT_ID,
+        api_token=app_settings.CLOUDFLARE_API_TOKEN,
+        model=app_settings.CLOUDFLARE_RERANKER_MODEL,
+        enabled=app_settings.RERANKER_ENABLED,
+    )
+else:
+    reranker = QwenReranker()

@@ -38,6 +38,8 @@ class AppSettings(BaseSettings):
     CLOUDFLARE_EMBEDDING_MODEL: str = "@cf/qwen/qwen3-embedding-0.6b"
     CLOUDFLARE_ACCOUNT_ID: str = ""     # empty defaults: the app still starts in "ollama" mode without keys
     CLOUDFLARE_API_TOKEN: str = ""
+    RERANKER_PROVIDER: str = "ollama"
+    CLOUDFLARE_RERANKER_MODEL: str = "@cf/baai/bge-reranker-base"
 
 
     # EMBEDDING_TOKENIZER: str = "nomic-ai/nomic-embed-text-v1.5"
