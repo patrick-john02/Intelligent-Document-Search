@@ -1,7 +1,7 @@
 from typing import AsyncGenerator
 from sqlalchemy.ext.asyncio import AsyncSession
 from dataclasses import dataclass
-from langchain_ollama import OllamaEmbeddings
+from langchain_core.embeddings import Embeddings
 from langchain_postgres import PGVector
 from core.configurations import app_settings
 import httpx
@@ -41,7 +41,7 @@ vector_store = PGVector(
 @dataclass
 class Deps:
     http_client: httpx.AsyncClient
-    embedding_client: OllamaEmbeddings
+    embedding_client: Embeddings   # Ollama (nomic) or Cloudflare (Qwen3), see EMBEDDING_PROVIDER
     vector_store: PGVector
     # role: 
 
