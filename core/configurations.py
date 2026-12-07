@@ -4,6 +4,7 @@ from dotenv import load_dotenv
 from langchain_groq.chat_models import ChatGroq
 from langchain_google_genai.chat_models import ChatGoogleGenerativeAI
 from langchain_ollama import OllamaEmbeddings
+from rag.cloudflare_embedding import CloudflareWorkersAIEmbeddings
 import os
 
 load_dotenv()
@@ -24,12 +25,19 @@ class AppSettings(BaseSettings):
     GOOGLE_API_KEY:str
     GEMINI_MODEL: str = "gemini-3.1-flash-lite"
     
-    # OLLAMA_BASE_URL: str = "http://localhost:11434"
+    # Ollama is still needed: the reranker (rag/reranker.py) and the classifier's
+    # embedding tier (rag/classification/embedding_tier.py) run on it.
+    OLLAMA_BASE_URL: str = "http://localhost:11434"
     # LLM_MODEL: str = "qwen3:8b"
     # VISION_LLM: str = "qwen2-vl:7b"
-    # EMBEDDING_MODEL: str = "nomic-embed-text"
+    EMBEDDING_MODEL: str = "nomic-embed-text"
 
-    EMBEDDING_PROVIDER: str = "@cf/qwen/qwen3-embedding-0.6b"
+    # Switch: "ollama" (nomic, 768 dims) or "cloudflare" (Qwen3, 1024 dims).
+    # Re-embed the stored vectors BEFORE switching, or search breaks (768 vs 1024).
+    EMBEDDING_PROVIDER: str = "ollama"
+    CLOUDFLARE_EMBEDDING_MODEL: str = "@cf/qwen/qwen3-embedding-0.6b"
+    CLOUDFLARE_ACCOUNT_ID: str = ""     # empty defaults: the app still starts in "ollama" mode without keys
+    CLOUDFLARE_API_TOKEN: str = ""
 
 
     # EMBEDDING_TOKENIZER: str = "nomic-ai/nomic-embed-text-v1.5"
@@ -101,9 +109,17 @@ class NomicOllamaEmbeddings(OllamaEmbeddings):
     
     async def aembed_query(self, text: str)->list[float]:
         return (await super().aembed_documents([self.query_prefix + text]))[0]
-    
-embedding_model = NomicOllamaEmbeddings(
-    # model=app_settings.EMBEDDING_MODEL,
-    model=app_settings.EMBEDDING_PROVIDER,
-    base_url=ollama_host
-)
+
+
+if app_settings.EMBEDDING_PROVIDER.strip().lower() == "cloudflare":
+    embedding_model = CloudflareWorkersAIEmbeddings(
+        account_id=app_settings.CLOUDFLARE_ACCOUNT_ID,
+        api_token=app_settings.CLOUDFLARE_API_TOKEN,
+        model=app_settings.CLOUDFLARE_EMBEDDING_MODEL,
+    )
+else:
+    # fallback / rollback: local nomic embeddings on Ollama
+    embedding_model = NomicOllamaEmbeddings(
+        model=app_settings.EMBEDDING_MODEL,
+        base_url=ollama_host,
+    )
