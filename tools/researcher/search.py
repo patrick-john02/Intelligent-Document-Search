@@ -21,6 +21,8 @@ from core.dependencies import SessionLocal
 from tools.access.permissions import current_allowed_clearance, get_user_clearance_levels, scope_to_targets
 from tools.analysis.fetch import UNVERIFIED_NOTE
 from tools.documents.search import (
+    SEARCH_UNAVAILABLE_MESSAGE,
+    SearchUnavailableError,
     current_user_context,
     get_unverified_version_ids,
     normalize_doc_type,
@@ -171,15 +173,18 @@ async def find_documents_tool(
 ) -> tuple[str, list[dict]]:
     limit = max(1, min(int(limit or 10), MAX_DOCS))
 
-    hits = await hybrid_search(
-        query=query,
-        top_k=FIND_CANDIDATES,
-        include_historical=include_historical,
-        document_ids=document_ids,
-        doc_type=doc_type,
-        year=year,
-        expand_parents=False,           # snippets only; keeps the agent's context small
-    )
+    try:
+        hits = await hybrid_search(
+            query=query,
+            top_k=FIND_CANDIDATES,
+            include_historical=include_historical,
+            document_ids=document_ids,
+            doc_type=doc_type,
+            year=year,
+            expand_parents=False,           # snippets only; keeps the agent's context small
+        )
+    except SearchUnavailableError:
+        return SEARCH_UNAVAILABLE_MESSAGE, []   # search broke: never report this as "not found"
     if not hits:
         return f"No documents found for '{query}'.", []
 

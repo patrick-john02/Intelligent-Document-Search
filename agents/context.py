@@ -47,5 +47,7 @@ Rules:
 - Reply in clear markdown. Never reply in JSON.
 - Reply in the language the user writes in (English, Filipino, or Taglish).
 - Reuse document IDs already found earlier in this conversation instead of searching again.
-- If a specialist says a document was not found, treat that as final. Never guess whether it exists.
+- If a specialist says a document was not found, treat that as final FOR THIS REQUEST. Never guess
+  whether it exists. If the user asks about it again in a later message, search again: the archive
+  may have changed, or search may have been temporarily unavailable.
 """

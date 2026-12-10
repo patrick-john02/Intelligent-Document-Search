@@ -20,6 +20,21 @@ from tools.access.permissions import get_user_clearance_levels, current_allowed_
 
 logger = logging.getLogger(__name__)
 
+
+class SearchUnavailableError(RuntimeError):
+    """BOTH retrieval methods failed (embedding service AND keyword search).
+
+    Different from "nothing found": without this, a broken search returned [] and the agent
+    told the user the document does not exist. Tools catch this and say "search unavailable".
+    """
+
+
+SEARCH_UNAVAILABLE_MESSAGE = (
+    "Search is temporarily unavailable (the search service failed). "
+    "Do NOT tell the user the document does not exist. Tell them search is unavailable "
+    "and to try again later."
+)
+
 # Request-scoped context variables for pre-retrieval authorization
 current_user_context: ContextVar[Optional[Users]] = ContextVar("current_user_context", default=None)
 
@@ -118,8 +133,12 @@ async def search_lexical_chunks(
     # Check if query contains an alphanumeric identifier pattern (e.g. DV-2026-00128, AO No. 14)
     has_code_pattern = bool(re.search(r"[A-Za-z0-9]+[-_/\s]?[0-9]+", clean_query))
 
+    # Why the outer SELECT: Postgres lets ORDER BY use a column alias on its own (ORDER BY fts_rank),
+    # but NOT inside an expression (fts_rank + meta_rank -> "column fts_rank does not exist").
+    # Wrapping the query makes fts_rank/meta_rank real columns of "ranked", so the outer ORDER BY can add them.
     sql = """
-            SELECT 
+        SELECT * FROM (
+            SELECT
                 dc.id,
                 dc.content,
                 dc.chunk_index,
@@ -156,8 +175,9 @@ async def search_lexical_chunks(
                       ) @@ plainto_tsquery('english', :query)
                   )
               )
-            ORDER BY (fts_rank + meta_rank) DESC, dc.chunk_index ASC
-            LIMIT :limit
+        ) AS ranked
+        ORDER BY (ranked.fts_rank + ranked.meta_rank) DESC, ranked.chunk_index ASC
+        LIMIT :limit
         """
     
     params: dict[str, Any] = {
@@ -168,34 +188,33 @@ async def search_lexical_chunks(
         "limit": top_k,
     }
 
-    try:
-        async with SessionLocal() as session:
-            result = await session.execute(text(sql), params)
-            rows = result.mappings().all()
+    # No try/except here on purpose: a failure must reach search_documents, which decides between
+    # "keyword search is down, use vectors only" and "all search is down" (see SearchUnavailableError).
+    # Swallowing it here is what hid the broken ORDER BY above for so long.
+    async with SessionLocal() as session:
+        result = await session.execute(text(sql), params)
+        rows = result.mappings().all()
 
-        formatted = []
-        for r in rows:
-            meta = r["chunk_metadata"] or {}
-            formatted.append({
-                "content": r["content"],
-                "document_id": meta.get("document_id"),
-                "document_version_id": meta.get("document_version_id"),
-                "version_number": r.get("version_number") or meta.get("version_number", 1),
-                "is_current": bool(r.get("is_current", True)),
-                "chunk_id": str(meta.get("chunk_id", r["id"])),
-                "file_name": meta.get("file_name", "Unknown"),
-                "clearance_level": r.get("clearance_level") or meta.get("clearance_level", "public"),
-                "page_number": r["page_number"] or meta.get("page_number"),
-                "section_title": meta.get("section_title", ""),
-                "chunk_type": meta.get("chunk_type", "paragraph"),
-                "parent_chunk_id": r.get("parent_chunk_id") or meta.get("parent_chunk_id"),
-                "lexical_score": float(r["fts_rank"] or 0.0),
-                "doc_type": meta.get("doc_type", "unknown"),
-            })
-        return formatted
-    except Exception as e:
-        logger.warning(f"[LexicalSearch] Warning during lexical query: {e}")
-        return []
+    formatted = []
+    for r in rows:
+        meta = r["chunk_metadata"] or {}
+        formatted.append({
+            "content": r["content"],
+            "document_id": meta.get("document_id"),
+            "document_version_id": meta.get("document_version_id"),
+            "version_number": r.get("version_number") or meta.get("version_number", 1),
+            "is_current": bool(r.get("is_current", True)),
+            "chunk_id": str(meta.get("chunk_id", r["id"])),
+            "file_name": meta.get("file_name", "Unknown"),
+            "clearance_level": r.get("clearance_level") or meta.get("clearance_level", "public"),
+            "page_number": r["page_number"] or meta.get("page_number"),
+            "section_title": meta.get("section_title", ""),
+            "chunk_type": meta.get("chunk_type", "paragraph"),
+            "parent_chunk_id": r.get("parent_chunk_id") or meta.get("parent_chunk_id"),
+            "lexical_score": float(r["fts_rank"] or 0.0),
+            "doc_type": meta.get("doc_type", "unknown"),
+        })
+    return formatted
 
 
 # ============================================================================
@@ -313,27 +332,43 @@ async def search_documents(
         "document_version_id": {"$in": authorized_version_ids},
     }
 
-    async def _dense_search():
-        """Dense (vector) candidates. If the embedding service (Ollama) is down, return []
-        so search degrades to lexical-only instead of failing completely."""
+    # Each half returns (results, ok). ok=False means it FAILED, which is different from
+    # "worked but found nothing" (ok=True, []). Only a real failure of BOTH halves is an error.
+    async def _dense_search() -> tuple[list, bool]:
+        """Dense (vector) candidates. Needs the embedding service (Ollama or Cloudflare)."""
         try:
-            return await deps.vector_store.asimilarity_search_with_score(
+            results = await deps.vector_store.asimilarity_search_with_score(
                 query=clean_query,
                 k=candidate_pool,
                 filter=vector_filter,
             )
+            return results, True
         except Exception as e:
-            logger.warning(f"[Search] Dense retrieval unavailable ({type(e).__name__}: {e}); using lexical results only")
-            return []
+            logger.warning(f"[Search] Dense retrieval unavailable ({type(e).__name__}: {e})")
+            return [], False
 
-    vector_task = _dense_search()
-    lexical_task = search_lexical_chunks(
-        query=clean_query,
-        top_k=candidate_pool,
-        authorized_version_ids=authorized_version_ids,
+    async def _lexical_search() -> tuple[list, bool]:
+        """Lexical (keyword) candidates from Postgres full-text search."""
+        try:
+            results = await search_lexical_chunks(
+                query=clean_query,
+                top_k=candidate_pool,
+                authorized_version_ids=authorized_version_ids,
+            )
+            return results, True
+        except Exception:
+            logger.exception("[Search] Lexical retrieval failed")   # full traceback: never hide this again
+            return [], False
+
+    (vector_raw, dense_ok), (lexical_results, lexical_ok) = await asyncio.gather(
+        _dense_search(), _lexical_search()
     )
 
-    vector_raw, lexical_results = await asyncio.gather(vector_task, lexical_task)
+    if not dense_ok and not lexical_ok:
+        raise SearchUnavailableError("Both dense (embedding) and lexical (keyword) retrieval failed.")
+    if not dense_ok or not lexical_ok:
+        working = "lexical-only" if lexical_ok else "dense-only"
+        logger.warning(f"[Search] Degraded search: {working} results for query '{clean_query[:80]}'")
 
     # Format vector results
     vector_results = []
@@ -522,16 +557,19 @@ async def search_document_tool(
     year: Optional[int] = None,
 ) -> tuple[str, list[dict]]:
     top_k = max(1, min(int(top_k or 4), 6))
-    
-    results = await search_documents(
-        query=query,
-        top_k=top_k,
-        include_historical=include_historical,
-        expand_parents=expand_parents,
-        document_ids=document_ids,
-        doc_type=doc_type,
-        year=year,
-    )
+
+    try:
+        results = await search_documents(
+            query=query,
+            top_k=top_k,
+            include_historical=include_historical,
+            expand_parents=expand_parents,
+            document_ids=document_ids,
+            doc_type=doc_type,
+            year=year,
+        )
+    except SearchUnavailableError:
+        return SEARCH_UNAVAILABLE_MESSAGE, []   # search broke: never report this as "not found"
     if not results:
         return f"No relevant documents found matching query: '{query}'.", []
 
