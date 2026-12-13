@@ -30,6 +30,7 @@ export interface ArchiveDocument {
   tags: { name: string; score: number }[];
   summary: string;
   uploadedBy?: {
+    username?: string;
     name: string;
     division: string;
     position?: string;

@@ -21,11 +21,33 @@ import {
   getDeletedDocuments,
   restoreDocument,
 } from "@/lib/documentsApi";
+import { ApiError } from "@/lib/api";
 import { apiDocumentToArchive } from "./documentMapper";
 
-const STATUS_POLL_MS = 10000; // refresh while any document is still being ingested
+const STATUS_POLL_MS = 10000;
+
+export interface DocumentActionResult {
+  ok: boolean;
+  error?: string;
+}
 
 const errorMessage = (err: unknown) => (err instanceof Error ? err.message : "Unexpected error");
+
+function mapMutationError(err: unknown, action: "delete" | "restore"): string {
+  if (err instanceof ApiError) {
+    if (err.status === 403) {
+      return action === "delete"
+        ? "You do not have permission to move this record to the Retention Vault. Only the uploader or an administrator can perform this action."
+        : "You do not have permission to restore this record.";
+    }
+    if (err.status === 404) {
+      return action === "delete"
+        ? "This record was already deleted or no longer exists."
+        : "This record is no longer in the Retention Vault.";
+    }
+  }
+  return errorMessage(err);
+}
 
 // Folders have no backend yet, so a document's folderId only lives in this session.
 // Carry it over when server data replaces the local copy.
@@ -36,9 +58,20 @@ export function useDocumentsManager() {
   const [documents, setDocuments] = useState<ArchiveDocument[]>([]);
   const [isLoadingDocuments, setIsLoadingDocuments] = useState(true);
   const [documentsError, setDocumentsError] = useState<string | null>(null);
+  const [vaultError, setVaultError] = useState<string | null>(null);
+  const [mutatingDocIds, setMutatingDocIds] = useState<Set<string | number>>(() => new Set());
   const [folders, setFolders] = useState<ArchiveFolder[]>(INITIAL_FOLDERS);
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [selectedDoc, setSelectedDoc] = useState<ArchiveDocument | null>(null);
+
+  const setDocMutating = useCallback((id: string | number, active: boolean) => {
+    setMutatingDocIds((prev) => {
+      const next = new Set(prev);
+      if (active) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
 
   // Snackbar feedback
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -48,13 +81,20 @@ export function useDocumentsManager() {
   );
   const dismissNotice = useCallback(() => setNotice(null), []);
 
-  // Load active documents and the Retention Vault. Soft-delete state comes from the server.
+  // Load active documents and Retention Vault independently so a vault failure never blocks active records.
   const refreshDocuments = useCallback(
     () =>
       Promise.all([
         getAllDocuments(),
-        // The vault is secondary: if it fails, still show the active archive.
-        getDeletedDocuments().catch((): ApiDocument[] => []),
+        getDeletedDocuments()
+          .then((items) => {
+            setVaultError(null);
+            return items;
+          })
+          .catch((err): ApiDocument[] => {
+            setVaultError(errorMessage(err));
+            return [];
+          }),
       ])
         .then(([active, deleted]) => {
           const fresh = [...active, ...deleted].map(apiDocumentToArchive);
@@ -63,11 +103,10 @@ export function useDocumentsManager() {
             const local = new Map(prev.map((d) => [d.id, d]));
             return fresh.map((d) => keepFolder(d, local.get(d.id)));
           });
-          // keep the selected document in sync; select the first active one initially
           setSelectedDoc((prev) => {
-            if (!prev) return fresh.find((d) => !d.isDeleted) ?? null;
+            if (!prev) return null;
             const match = fresh.find((d) => d.id === prev.id);
-            return match ? keepFolder(match, prev) : prev;
+            return match ? keepFolder(match, prev) : null;
           });
           setDocumentsError(null);
         })
@@ -91,6 +130,7 @@ export function useDocumentsManager() {
 
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState("");
+  const [selectedCategory, setSelectedCategory] = useState("All");
   const [selectedCabinet, setSelectedCabinet] = useState("All");
   const [selectedFileType, setSelectedFileType] = useState<string>("All");
   const [selectedClearance, setSelectedClearance] = useState<DocumentClearanceFilterOption>("All");
@@ -240,6 +280,7 @@ export function useDocumentsManager() {
         doc.shelfLocation.toLowerCase().includes(query) ||
         doc.summary.toLowerCase().includes(query);
 
+      const matchesCategory = selectedCategory === "All" || doc.category === selectedCategory;
       const matchesCabinet = selectedCabinet === "All" || doc.cabinet === selectedCabinet;
       const matchesFileType = selectedFileType === "All" || doc.fileType === selectedFileType;
       const matchesClearance =
@@ -252,6 +293,7 @@ export function useDocumentsManager() {
 
       return (
         matchesSearch &&
+        matchesCategory &&
         matchesCabinet &&
         matchesFileType &&
         matchesClearance &&
@@ -283,6 +325,7 @@ export function useDocumentsManager() {
   }, [
     visibleDocuments,
     searchQuery,
+    selectedCategory,
     selectedCabinet,
     selectedFileType,
     selectedClearance,
@@ -302,10 +345,10 @@ export function useDocumentsManager() {
     return visibleFolders.filter((f) => f.parentId === currentFolderId);
   }, [visibleFolders, currentFolderId, isSearchActive, searchQuery]);
 
-  // Files of the active folder
   const currentFiles = useMemo(() => {
     if (
       isSearchActive ||
+      selectedCategory !== "All" ||
       selectedCabinet !== "All" ||
       selectedFileType !== "All" ||
       selectedClearance !== "All" ||
@@ -319,6 +362,7 @@ export function useDocumentsManager() {
     filteredDocuments,
     currentFolderId,
     isSearchActive,
+    selectedCategory,
     selectedCabinet,
     selectedFileType,
     selectedClearance,
@@ -416,39 +460,86 @@ export function useDocumentsManager() {
   }, []);
 
   const handleDeleteDocument = useCallback(
-    async (doc: ArchiveDocument) => {
+    async (doc: ArchiveDocument): Promise<DocumentActionResult> => {
       if (typeof doc.id !== "number") {
-        notify("This record is still being archived. Try again once it finishes.", "info");
-        return;
+        const msg = "This record is still being archived. Try again once it finishes.";
+        notify(msg, "info");
+        return { ok: false, error: msg };
       }
+      if (mutatingDocIds.has(doc.id)) return { ok: false };
+
+      setDocMutating(doc.id, true);
       try {
         await deleteDocument(doc.id);
         setDocumentDeleted(doc.id, true);
         setSelectedDoc((prev) => (prev?.id === doc.id ? null : prev));
         notify(`Moved "${doc.title}" to the Retention Vault`);
+        void refreshDocuments();
+        return { ok: true };
       } catch (err) {
-        notify(`Could not delete "${doc.title}": ${errorMessage(err)}`, "error");
+        const msg = mapMutationError(err, "delete");
+        if (err instanceof ApiError && err.status === 404) {
+          void refreshDocuments();
+        }
+        notify(`Could not move "${doc.title}": ${msg}`, "error");
+        return { ok: false, error: msg };
+      } finally {
+        setDocMutating(doc.id, false);
       }
     },
-    [notify, setDocumentDeleted]
+    [mutatingDocIds, notify, refreshDocuments, setDocMutating, setDocumentDeleted]
   );
 
   const handleRestoreDocument = useCallback(
-    async (doc: ArchiveDocument) => {
-      if (typeof doc.id !== "number") return; // only server records can be in the vault
+    async (doc: ArchiveDocument): Promise<DocumentActionResult> => {
+      if (typeof doc.id !== "number") return { ok: false };
+      if (mutatingDocIds.has(doc.id)) return { ok: false };
+
+      setDocMutating(doc.id, true);
       try {
         await restoreDocument(doc.id, doc.title);
         setDocumentDeleted(doc.id, false);
         notify(`Restored "${doc.title}" to the active archive`);
+        void refreshDocuments();
+        return { ok: true };
       } catch (err) {
-        notify(`Could not restore "${doc.title}": ${errorMessage(err)}`, "error");
+        const msg = mapMutationError(err, "restore");
+        if (err instanceof ApiError && err.status === 404) {
+          void refreshDocuments();
+        }
+        notify(`Could not restore "${doc.title}": ${msg}`, "error");
+        return { ok: false, error: msg };
+      } finally {
+        setDocMutating(doc.id, false);
       }
     },
-    [notify, setDocumentDeleted]
+    [mutatingDocIds, notify, refreshDocuments, setDocMutating, setDocumentDeleted]
+  );
+
+  const handleMoveDocumentToFolder = useCallback(
+    (docId: ArchiveDocument["id"], targetFolderId: string | null) => {
+      const targetDoc = documents.find((d) => String(d.id) === String(docId));
+      if (!targetDoc || targetDoc.isDeleted) return;
+      if ((targetDoc.folderId ?? null) === targetFolderId) return;
+
+      const targetFolder = targetFolderId ? folderById.get(targetFolderId) : null;
+      if (targetFolderId && (!targetFolder || targetFolder.isDeleted)) return;
+
+      const nextFolderId = targetFolderId ?? undefined;
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === targetDoc.id ? { ...d, folderId: nextFolderId } : d))
+      );
+      setSelectedDoc((prev) =>
+        prev && prev.id === targetDoc.id ? { ...prev, folderId: nextFolderId } : prev
+      );
+      notify(`Moved "${targetDoc.title}" to "${targetFolder ? targetFolder.name : "Home"}"`);
+    },
+    [documents, folderById, notify]
   );
 
   const handleResetFilters = useCallback(() => {
     setSearchQuery("");
+    setSelectedCategory("All");
     setSelectedCabinet("All");
     setSelectedFileType("All");
     setSelectedClearance("All");
@@ -460,13 +551,14 @@ export function useDocumentsManager() {
     () =>
       Boolean(
         isSearchActive ||
+          selectedCategory !== "All" ||
           selectedCabinet !== "All" ||
           selectedFileType !== "All" ||
           selectedClearance !== "All" ||
           fromDate ||
           toDate
       ),
-    [isSearchActive, selectedCabinet, selectedFileType, selectedClearance, fromDate, toDate]
+    [isSearchActive, selectedCategory, selectedCabinet, selectedFileType, selectedClearance, fromDate, toDate]
   );
 
   // Background Archiving Ingestion Callback
@@ -492,6 +584,8 @@ export function useDocumentsManager() {
     documents,
     isLoadingDocuments,
     documentsError,
+    vaultError,
+    mutatingDocIds,
     refreshDocuments,
     folders,
     visibleDocuments,
@@ -505,6 +599,8 @@ export function useDocumentsManager() {
     setViewMode,
     searchQuery,
     setSearchQuery,
+    selectedCategory,
+    setSelectedCategory,
     selectedCabinet,
     setSelectedCabinet,
     selectedFileType,
@@ -538,6 +634,7 @@ export function useDocumentsManager() {
     handleRestoreFolder,
     handleRestoreDocument,
     handleDeleteDocument,
+    handleMoveDocumentToFolder,
     handleResetFilters,
     handleArchivingComplete,
   };

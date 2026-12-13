@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Box from "@mui/material/Box";
 import CssBaseline from "@mui/material/CssBaseline";
 import Snackbar from "@mui/material/Snackbar";
@@ -10,7 +10,7 @@ import Typography from "@mui/material/Typography";
 import LinearProgress from "@mui/material/LinearProgress";
 import CloudUploadOutlinedIcon from "@mui/icons-material/CloudUploadOutlined";
 import { alpha } from "@mui/material/styles";
-import { getDocument } from "@/lib/documentsApi";
+import { downloadDocumentVersion, getDocument, saveBlob } from "@/lib/documentsApi";
 import { apiDocumentToArchive } from "@/components/documents/documentMapper";
 
 // Layout & Context
@@ -31,12 +31,13 @@ import DocumentsExplorerView from "@/components/documents/DocumentsExplorerView"
 import DocumentIntelligencePane, { IntelligenceTab } from "@/components/documents/DocumentIntelligencePane";
 import UploadDocumentDialog from "@/components/documents/UploadDocumentDialog";
 import ArchivingAgentModal from "@/components/documents/ArchivingAgentModal";
-import BackgroundArchivingWidget from "@/components/documents/BackgroundArchivingWidget";
+import DocumentUploadActivityPanel from "@/components/documents/DocumentUploadActivityPanel";
 import {
   CreateFolderDialog,
   RenameFolderDialog,
   DeleteFolderDialog,
 } from "@/components/documents/FolderActionDialogs";
+import { DeleteDocumentDialog, MoveDocumentDialog } from "@/components/documents/DocumentActionDialogs";
 import {
   DocumentContextMenu,
   FolderContextMenu,
@@ -56,8 +57,9 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
     documents,
     isLoadingDocuments,
     documentsError,
+    vaultError,
+    mutatingDocIds,
     refreshDocuments,
-    folders,
     visibleDocuments,
     visibleFolders,
     currentFolderId,
@@ -69,6 +71,8 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
     setViewMode,
     searchQuery,
     setSearchQuery,
+    selectedCategory,
+    setSelectedCategory,
     selectedCabinet,
     setSelectedCabinet,
     selectedFileType,
@@ -100,6 +104,7 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
     handleRestoreFolder,
     handleRestoreDocument,
     handleDeleteDocument,
+    handleMoveDocumentToFolder,
     handleResetFilters,
     handleArchivingComplete,
   } = useDocumentsManager();
@@ -117,12 +122,84 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
   const [isCreateFolderOpen, setIsCreateFolderOpen] = useState(false);
   const [renameFolderTarget, setRenameFolderTarget] = useState<ArchiveFolder | null>(null);
   const [deleteFolderTarget, setDeleteFolderTarget] = useState<ArchiveFolder | null>(null);
+  const [deleteDocTarget, setDeleteDocTarget] = useState<ArchiveDocument | null>(null);
+  const [deleteDocError, setDeleteDocError] = useState<string | null>(null);
+  const [moveDocTarget, setMoveDocTarget] = useState<ArchiveDocument | null>(null);
+
+  // Client-side gate mirrors backend owner/admin rule; server 403 remains authoritative.
+  const canDeleteDocument = (doc: ArchiveDocument | null): boolean => {
+    if (!doc) return false;
+    if (effectiveRole === "developer" || effectiveRole === "admin") return true;
+    return Boolean(user?.username && doc.uploadedBy?.username === user.username);
+  };
+
+  const handleRequestDeleteDocument = (doc: ArchiveDocument) => {
+    setDeleteDocError(null);
+    setDeleteDocTarget(doc);
+  };
+
+  const handleConfirmDeleteDocument = async (doc: ArchiveDocument) => {
+    setDeleteDocError(null);
+    const result = await handleDeleteDocument(doc);
+    if (result.ok) {
+      setDeleteDocTarget(null);
+      setPreviewDoc((curr) => (curr?.id === doc.id ? null : curr));
+    } else if (result.error) {
+      setDeleteDocError(result.error);
+    }
+  };
+
+  const handleDownloadDocument = async (doc: ArchiveDocument) => {
+    if (!doc.currentVersionId) {
+      notify("This document has no uploaded file to download.", "info");
+      return;
+    }
+    try {
+      const blob = await downloadDocumentVersion(doc.currentVersionId);
+      saveBlob(blob, doc.fileName || `document-${doc.id}`);
+    } catch (err) {
+      notify(`Download failed: ${err instanceof Error ? err.message : "Unexpected error"}`, "error");
+    }
+  };
 
   // Context Menu States
   const [menuAnchorEl, setMenuAnchorEl] = useState<null | HTMLElement>(null);
   const [menuDoc, setMenuDoc] = useState<ArchiveDocument | null>(null);
   const [folderMenuAnchorEl, setFolderMenuAnchorEl] = useState<null | HTMLElement>(null);
   const [folderMenuTarget, setFolderMenuTarget] = useState<ArchiveFolder | null>(null);
+
+  useEffect(() => {
+    const hasOpenOverlay = Boolean(
+      previewDoc ||
+        isUploadOpen ||
+        isCreateFolderOpen ||
+        renameFolderTarget ||
+        deleteFolderTarget ||
+        deleteDocTarget ||
+        moveDocTarget ||
+        menuAnchorEl ||
+        folderMenuAnchorEl
+    );
+    if (!selectedDoc || hasOpenOverlay) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSelectedDoc(null);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    selectedDoc,
+    setSelectedDoc,
+    previewDoc,
+    isUploadOpen,
+    isCreateFolderOpen,
+    renameFolderTarget,
+    deleteFolderTarget,
+    deleteDocTarget,
+    moveDocTarget,
+    menuAnchorEl,
+    folderMenuAnchorEl,
+  ]);
 
   // Context Menu Helpers
   const handleOpenDocContextMenu = (event: React.MouseEvent<HTMLElement>, doc: ArchiveDocument) => {
@@ -195,11 +272,17 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
   };
 
   const handleOpenDossier = (doc?: ArchiveDocument | null) => {
-    if (doc) {
-      setSelectedDoc(doc);
-      setIsIntelligenceOpen(true);
-      setIntelligenceTab("dossier");
-    }
+    if (!doc) return;
+    setSelectedDoc(doc);
+    setIsIntelligenceOpen(true);
+    setIntelligenceTab("dossier");
+    if (typeof doc.id !== "number") return;
+    getDocument(doc.id)
+      .then((fresh) => {
+        const mapped = { ...apiDocumentToArchive(fresh), folderId: doc.folderId };
+        setSelectedDoc((current) => (current && current.id === doc.id ? mapped : current));
+      })
+      .catch(() => {});
   };
 
   // Background Archiving Agent Hook
@@ -277,6 +360,7 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
             onOpenUpload={() => setIsUploadOpen(true)}
             isSidebarOpen={isSidebarOpen}
             onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)}
+            onMoveDocumentToFolder={handleMoveDocumentToFolder}
           />
 
           {/* Drive-Style Search & Quick Filters Toolbar */}
@@ -315,13 +399,10 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
               folders={visibleFolders}
               currentFolderId={currentFolderId}
               onSelectFolder={(folderId) => navigateToFolder(folderId)}
-              selectedCategory={currentFolder ? currentFolder.name : "All"}
+              selectedCategory={selectedCategory}
               selectedCabinet={selectedCabinet}
               selectedFileType={selectedFileType}
-              onSelectCategory={(cat) => {
-                const target = folders.find((f) => f.name === cat);
-                navigateToFolder(target ? target.id : null);
-              }}
+              onSelectCategory={(cat) => setSelectedCategory(cat)}
               onSelectCabinet={(cab) => setSelectedCabinet(cab)}
               onSelectFileType={(type) => setSelectedFileType(type)}
               isOpen={isSidebarOpen}
@@ -342,6 +423,7 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
                 }
               }}
               onDrop={(e) => {
+                if (!e.dataTransfer.types.includes("Files")) return;
                 e.preventDefault();
                 setIsWorkspaceDragOver(false);
                 if (e.dataTransfer.files.length > 0) {
@@ -416,6 +498,19 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
                   Could not load documents: {documentsError}
                 </Alert>
               )}
+              {isDeletedMode && vaultError && (
+                <Alert
+                  severity="warning"
+                  sx={{ m: 1.5, flexShrink: 0 }}
+                  action={
+                    <Button color="inherit" size="small" onClick={() => void refreshDocuments()}>
+                      Retry
+                    </Button>
+                  }
+                >
+                  Could not load Retention Vault records: {vaultError}
+                </Alert>
+              )}
               <DocumentsExplorerView
                 viewMode={viewMode}
                 filteredDocuments={filteredDocuments}
@@ -423,6 +518,8 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
                 currentFiles={currentFiles}
                 selectedDoc={selectedDoc}
                 isDeletedMode={isDeletedMode}
+                isLoading={isLoadingDocuments}
+                mutatingDocIds={mutatingDocIds}
                 onOpenFolder={(fId) => navigateToFolder(fId)}
                 onFolderContextMenu={handleOpenFolderContextMenu}
                 getFolderItemCount={getFolderItemCount}
@@ -433,6 +530,7 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
                 onDocContextMenu={handleOpenDocContextMenu}
                 onAskMayumi={(doc) => handleOpenMayumi(doc)}
                 onOpenUpload={() => setIsUploadOpen(true)}
+                onMoveDocumentToFolder={handleMoveDocumentToFolder}
               />
             </Box>
 
@@ -445,6 +543,11 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
               activeTab={intelligenceTab}
               onTabChange={(tab) => setIntelligenceTab(tab)}
               onOpenDocument={(doc) => openPreview(doc)}
+              onDownloadDocument={handleDownloadDocument}
+              onDeleteDocument={handleRequestDeleteDocument}
+              onRestoreDocument={handleRestoreDocument}
+              canDeleteDocument={canDeleteDocument}
+              isMutatingDocument={Boolean(selectedDoc && mutatingDocIds.has(selectedDoc.id))}
             />
           </Box>
         </Box>
@@ -458,8 +561,11 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
           onAskAi={(doc) => handleOpenMayumi(doc)}
           onCopyText={handleCopyText}
           isDeletedMode={isDeletedMode}
+          onMoveDocument={(doc) => setMoveDocTarget(doc)}
           onRestoreDocument={handleRestoreDocument}
-          onDeleteDocument={handleDeleteDocument}
+          onDeleteDocument={handleRequestDeleteDocument}
+          canDelete={canDeleteDocument(menuDoc)}
+          isMutating={Boolean(menuDoc && mutatingDocIds.has(menuDoc.id))}
         />
 
         <FolderContextMenu
@@ -500,6 +606,24 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
             handleDeleteFolder(folder);
             setDeleteFolderTarget(null);
           }}
+        />
+
+        <DeleteDocumentDialog
+          document={deleteDocTarget}
+          isDeleting={Boolean(deleteDocTarget && mutatingDocIds.has(deleteDocTarget.id))}
+          error={deleteDocError}
+          onClose={() => {
+            setDeleteDocTarget(null);
+            setDeleteDocError(null);
+          }}
+          onConfirm={handleConfirmDeleteDocument}
+        />
+
+        <MoveDocumentDialog
+          document={moveDocTarget}
+          folders={visibleFolders}
+          onClose={() => setMoveDocTarget(null)}
+          onMove={handleMoveDocumentToFolder}
         />
 
         {/* Action Feedback Snackbar */}
@@ -555,14 +679,14 @@ export default function DocumentArchivePage(props: { disableCustomTheme?: boolea
           onDismiss={dismissAgent}
         />
 
-        {/* Minimized Background Agent Floating Pill */}
+        {/* Non-blocking Document Upload Activity Panel */}
         {isAgentActive && isAgentMinimized && (
-          <BackgroundArchivingWidget
-            progress={agentProgress}
-            currentStep={agentCurrentStep}
+          <DocumentUploadActivityPanel
             queuedFiles={agentQueuedFiles}
+            currentStep={agentCurrentStep}
             isFinished={isAgentFinished}
-            onMaximize={maximizeAgent}
+            isReviewing={isAgentReviewing}
+            onOpenDetails={maximizeAgent}
             onDismiss={dismissAgent}
           />
         )}

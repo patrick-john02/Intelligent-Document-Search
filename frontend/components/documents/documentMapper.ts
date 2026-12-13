@@ -79,6 +79,7 @@ export function apiDocumentToArchive(doc: ApiDocument): ArchiveDocument {
         ? `Ingestion in progress (${version?.status || "uploaded"}).`
         : "",
     uploadedBy: {
+      username: doc.created_by?.username,
       name: fullName(doc.created_by),
       division: doc.created_by?.division || doc.created_by?.office || "",
       position: doc.created_by?.position,

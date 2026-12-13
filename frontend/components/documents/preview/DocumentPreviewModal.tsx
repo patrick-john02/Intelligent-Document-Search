@@ -33,6 +33,7 @@ import VisibilityRoundedIcon from "@mui/icons-material/VisibilityRounded";
 import VisibilityOffRoundedIcon from "@mui/icons-material/VisibilityOffRounded";
 
 import { ArchiveDocument } from "../types";
+import { canPreviewInline, formatOrderNo, isInlineImageExtension } from "../documentsUtils";
 import DocumentPdfRenderer from "./DocumentPdfRenderer";
 import DocumentSpreadsheetRenderer from "./DocumentSpreadsheetRenderer";
 import DocumentWordRenderer from "./DocumentWordRenderer";
@@ -69,6 +70,11 @@ export default function DocumentPreviewModal({
   if (!document) return null;
 
   const totalPages = document.pageCount || 1;
+  const isBackendFile = Boolean(document.currentVersionId);
+  const inlinePreviewable = isBackendFile ? canPreviewInline(document.fileExtension) : true;
+  const showZoomControls = !isBackendFile || isInlineImageExtension(document.fileExtension);
+  const showMockPageControls = !isBackendFile;
+  const displayOrderNo = formatOrderNo(document.orderNo);
 
   const handleZoomIn = () => {
     setZoomLevel((prev) => Math.min(prev + 15, 175));
@@ -177,11 +183,19 @@ export default function DocumentPreviewModal({
               noWrap
               sx={{ color: "#94A3B8", fontSize: "0.72rem", display: "flex", alignItems: "center", gap: 0.75 }}
             >
-              <span style={{ fontWeight: 700, color: "#E2E8F0" }}>{document.orderNo}</span>
-              <span>•</span>
-              <span>{document.shelfLocation}</span>
-              <span>•</span>
-              <span>Series {document.seriesYear}</span>
+              {displayOrderNo && (
+                <>
+                  <span style={{ fontWeight: 700, color: "#E2E8F0" }}>{displayOrderNo}</span>
+                  <span>•</span>
+                </>
+              )}
+              {document.shelfLocation && (
+                <>
+                  <span>{document.shelfLocation}</span>
+                  <span>•</span>
+                </>
+              )}
+              <span>Series {document.seriesYear || "—"}</span>
             </Typography>
           </Box>
 
@@ -215,9 +229,10 @@ export default function DocumentPreviewModal({
           />
         </Stack>
 
-        {/* Center: Page Controls & Zoom Controls */}
+        {/* Center: Page Controls & Zoom Controls (shown only when applicable to the active format) */}
+        {(showMockPageControls || showZoomControls) && (
         <Stack direction="row" spacing={1} sx={{ alignItems: "center", display: { xs: "none", sm: "flex" } }}>
-          {/* Page Navigator */}
+          {showMockPageControls && (
           <Stack
             direction="row"
             spacing={0.5}
@@ -252,8 +267,9 @@ export default function DocumentPreviewModal({
               <NavigateNextRoundedIcon fontSize="small" />
             </IconButton>
           </Stack>
+          )}
 
-          {/* Zoom Controls */}
+          {showZoomControls && (
           <Stack
             direction="row"
             spacing={0.5}
@@ -306,9 +322,9 @@ export default function DocumentPreviewModal({
               </IconButton>
             </Tooltip>
           </Stack>
+          )}
 
-          {/* OCR Highlight Toggle */}
-          {document.fileType !== "xlsx" && (
+          {showMockPageControls && document.fileType !== "xlsx" && (
             <Tooltip title={showOcrLayer ? "Hide OCR Text Layer" : "Highlight OCR Text Layer"}>
               <Button
                 size="small"
@@ -331,6 +347,7 @@ export default function DocumentPreviewModal({
             </Tooltip>
           )}
         </Stack>
+        )}
 
         {/* Right: Ask Mayumi, Download, Print, Close */}
         <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
@@ -371,11 +388,13 @@ export default function DocumentPreviewModal({
             </IconButton>
           </Tooltip>
 
-          <Tooltip title="Print Document">
-            <IconButton onClick={handlePrint} size="small" sx={{ color: "#94A3B8", "&:hover": { color: "#FFFFFF" } }}>
-              <PrintRoundedIcon fontSize="small" />
-            </IconButton>
-          </Tooltip>
+          {inlinePreviewable && (
+            <Tooltip title="Print Document">
+              <IconButton onClick={handlePrint} size="small" sx={{ color: "#94A3B8", "&:hover": { color: "#FFFFFF" } }}>
+                <PrintRoundedIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          )}
 
           <Tooltip title="Close (Esc)">
             <IconButton onClick={onClose} size="small" sx={{ color: "#94A3B8", "&:hover": { color: "#FFFFFF" } }}>

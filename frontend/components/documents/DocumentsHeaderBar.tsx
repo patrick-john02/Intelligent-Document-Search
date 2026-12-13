@@ -45,13 +45,14 @@ export interface DocumentsHeaderBarProps {
   intelligenceTab: IntelligenceTab;
   onToggleInspector: () => void;
   selectedDoc: ArchiveDocument | null;
-  onAskAi: (doc: ArchiveDocument) => void;
+  onAskAi: (doc?: ArchiveDocument | null) => void;
   isDeletedMode: boolean;
   totalDeletedCount: number;
   onToggleDeletedMode: () => void;
   onOpenUpload: () => void;
   isSidebarOpen?: boolean;
   onToggleSidebar?: () => void;
+  onMoveDocumentToFolder?: (docId: string, targetFolderId: string | null) => void;
 }
 
 const CONTROL_HEIGHT = 34;
@@ -88,6 +89,7 @@ export default function DocumentsHeaderBar({
   onOpenUpload,
   isSidebarOpen = false,
   onToggleSidebar,
+  onMoveDocumentToFolder,
 }: DocumentsHeaderBarProps) {
   const isInspectorActive = isIntelligenceOpen && intelligenceTab === "dossier";
   const isMayumiActive = isIntelligenceOpen && intelligenceTab === "mayumi";
@@ -132,6 +134,8 @@ export default function DocumentsHeaderBar({
           onBack={onNavigateBack}
           folderCount={folderCount}
           fileCount={fileCount}
+          isDeletedMode={isDeletedMode}
+          onMoveDocumentToFolder={onMoveDocumentToFolder}
         />
 
         {isDeletedMode && (
@@ -181,7 +185,9 @@ export default function DocumentsHeaderBar({
           </Tooltip>
         </ToggleButtonGroup>
 
-        {/* Selection actions (replace the old selection banner row) */}
+        <Divider orientation="vertical" flexItem sx={{ height: 20, my: "auto" }} />
+
+        {/* Document inspector & Mayumi AI actions */}
         <Tooltip title={isInspectorActive ? "Hide details inspector" : "Show details inspector"}>
           <IconButton
             size="small"
@@ -199,20 +205,48 @@ export default function DocumentsHeaderBar({
         </Tooltip>
 
         <Tooltip
-          title={selectedDoc ? `Ask Mayumi about "${selectedDoc.title}"` : "Select a document to ask Mayumi"}
+          title={
+            selectedDoc
+              ? `Ask Mayumi about "${selectedDoc.title}"`
+              : "Ask Mayumi about the archive"
+          }
         >
-          {/* span keeps the tooltip working while the button is disabled */}
-          <span>
-            <IconButton
-              size="small"
-              disabled={!selectedDoc}
-              onClick={() => selectedDoc && onAskAi(selectedDoc)}
-              aria-label="Ask Mayumi about the selected document"
-              sx={toggleIconSx(isMayumiActive)}
-            >
-              <AutoAwesomeRoundedIcon sx={{ fontSize: 18 }} />
-            </IconButton>
-          </span>
+          <Button
+            size="small"
+            variant={isMayumiActive ? "contained" : "outlined"}
+            color={isMayumiActive ? "primary" : "inherit"}
+            onClick={() => onAskAi(selectedDoc)}
+            aria-label={
+              selectedDoc
+                ? `Ask Mayumi about ${selectedDoc.title}`
+                : "Ask Mayumi about the archive"
+            }
+            aria-pressed={isMayumiActive}
+            startIcon={<AutoAwesomeRoundedIcon sx={{ fontSize: 16 }} />}
+            sx={{
+              height: CONTROL_HEIGHT,
+              minWidth: CONTROL_HEIGHT,
+              px: { xs: 1, md: 1.25 },
+              borderRadius: 1.5,
+              fontSize: "0.78rem",
+              fontWeight: 700,
+              boxShadow: "none",
+              "& .MuiButton-startIcon": {
+                mr: { xs: 0, md: 0.75 },
+                ml: 0,
+              },
+              ...(!isMayumiActive && {
+                borderColor: "divider",
+                color: "text.secondary",
+                bgcolor: "background.paper",
+                "&:hover": { borderColor: "primary.main", color: "primary.main", bgcolor: "action.hover" },
+              }),
+            }}
+          >
+            <Box component="span" sx={{ display: { xs: "none", md: "inline" } }}>
+              Ask Mayumi
+            </Box>
+          </Button>
         </Tooltip>
 
         <Divider orientation="vertical" flexItem sx={{ height: 20, my: "auto" }} />

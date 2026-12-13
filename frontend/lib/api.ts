@@ -66,6 +66,7 @@ export async function authorizedFetch(url: string, init: RequestInit = {}): Prom
     return response;
 }
 
+
 export async function fetchApi<T = any>(
     endpoint: string,
     option: RequestOptions = {}

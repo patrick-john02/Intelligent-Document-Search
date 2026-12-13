@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import Box from "@mui/material/Box";
 import Paper from "@mui/material/Paper";
 import Typography from "@mui/material/Typography";
@@ -8,18 +8,21 @@ import Chip from "@mui/material/Chip";
 import IconButton from "@mui/material/IconButton";
 import Avatar from "@mui/material/Avatar";
 import Tooltip from "@mui/material/Tooltip";
+import CircularProgress from "@mui/material/CircularProgress";
+import Stack from "@mui/material/Stack";
 import { alpha } from "@mui/material/styles";
 
-// Icons
 import MoreVertRoundedIcon from "@mui/icons-material/MoreVertRounded";
 import PlaceOutlinedIcon from "@mui/icons-material/PlaceOutlined";
 
 import { ArchiveDocument } from "./types";
-import { getFileTypeBadge, getInitials } from "./documentsUtils";
+import { DOCUMENT_DRAG_MIME, formatOrderNo, getFileTypeBadge, getInitials } from "./documentsUtils";
 
 interface DocumentCardProps {
   document: ArchiveDocument;
   isSelected: boolean;
+  isMutating?: boolean;
+  canDrag?: boolean;
   onSelect: () => void;
   onDoubleClick: () => void;
   onContextMenu: (event: React.MouseEvent<HTMLElement>, doc: ArchiveDocument) => void;
@@ -28,29 +31,55 @@ interface DocumentCardProps {
 export default function DocumentCard({
   document: doc,
   isSelected,
+  isMutating = false,
+  canDrag = true,
   onSelect,
   onDoubleClick,
   onContextMenu,
 }: DocumentCardProps) {
-  const typeBadge = getFileTypeBadge(doc.fileType);
+  const [isDragging, setIsDragging] = useState(false);
+  const typeBadge = getFileTypeBadge(doc.fileType, doc.fileExtension);
+  const displayOrderNo = formatOrderNo(doc.orderNo);
+  const draggable = canDrag && !isMutating;
 
   return (
     <Paper
       variant="outlined"
-      onClick={onSelect}
-      onDoubleClick={onDoubleClick}
+      draggable={draggable}
+      onDragStart={(e) => {
+        if (!draggable) return;
+        e.dataTransfer.setData(DOCUMENT_DRAG_MIME, String(doc.id));
+        e.dataTransfer.setData("text/plain", doc.title);
+        e.dataTransfer.effectAllowed = "move";
+        setIsDragging(true);
+      }}
+      onDragEnd={() => setIsDragging(false)}
+      onClick={(e) => {
+        e.stopPropagation();
+        onSelect();
+      }}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        onDoubleClick();
+      }}
+      aria-busy={isMutating || undefined}
       sx={{
         p: 2,
         borderRadius: 2,
-        cursor: "pointer",
+        cursor: draggable ? "grab" : "pointer",
         bgcolor: isSelected ? "action.selected" : "background.paper",
         borderColor: isSelected ? "primary.main" : "divider",
         borderWidth: isSelected ? 2 : 1,
-        transition: "all 0.15s ease",
+        opacity: isMutating || isDragging ? 0.55 : 1,
+        transition: "border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease",
         display: "flex",
         flexDirection: "column",
         justifyContent: "space-between",
-        minHeight: 270,
+        gap: 1.5,
+        minHeight: 168,
+        "@media (prefers-reduced-motion: reduce)": {
+          transition: "none",
+        },
         "&:hover": {
           borderColor: "primary.main",
           boxShadow: (theme) =>
@@ -60,14 +89,13 @@ export default function DocumentCard({
         },
       }}
     >
-      {/* Card Top: Type Icon + Title + 3-Dots Menu */}
       <Box>
         <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1.25, mb: 1.25 }}>
           <Box
             sx={{
               p: 0.85,
               borderRadius: 1.25,
-              bgcolor: typeBadge.bgColor,
+              bgcolor: (theme) => alpha(theme.palette[typeBadge.paletteKey].main, 0.1),
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -83,7 +111,7 @@ export default function DocumentCard({
                 variant="subtitle2"
                 sx={{
                   fontWeight: 700,
-                  fontSize: "0.9rem",
+                  fontSize: "0.88rem",
                   lineHeight: 1.3,
                   display: "-webkit-box",
                   WebkitLineClamp: 2,
@@ -96,115 +124,95 @@ export default function DocumentCard({
                 {doc.title}
               </Typography>
             </Tooltip>
-            <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 600 }}>
-              {doc.orderNo}
+            <Typography variant="caption" noWrap sx={{ color: "text.secondary", fontWeight: 600, display: "block" }}>
+              {displayOrderNo ? `${displayOrderNo} · ${typeBadge.label}` : typeBadge.label}
             </Typography>
           </Box>
 
-          <IconButton
-            size="small"
-            onClick={(e) => onContextMenu(e, doc)}
-            sx={{ p: 0.25, color: "text.secondary" }}
-          >
-            <MoreVertRoundedIcon sx={{ fontSize: 18 }} />
-          </IconButton>
+          {isMutating ? (
+            <CircularProgress size={16} sx={{ mt: 0.5, mr: 0.5, flexShrink: 0 }} />
+          ) : (
+            <IconButton
+              size="small"
+              aria-label={`Actions for ${doc.title}`}
+              onClick={(e) => onContextMenu(e, doc)}
+              sx={{ p: 0.25, color: "text.secondary" }}
+            >
+              <MoreVertRoundedIcon sx={{ fontSize: 18 }} />
+            </IconButton>
+          )}
         </Box>
 
-        {/* Stylized Document Canvas Preview Box */}
-        <Box
-          sx={{
-            borderRadius: 1.5,
-            p: 1.5,
-            mb: 2,
-            bgcolor: (theme) => alpha(theme.palette.text.primary, 0.02),
-            border: "1px solid",
-            borderColor: "divider",
-            height: 115,
-            display: "flex",
-            flexDirection: "column",
-            justifyContent: "space-between",
-          }}
-        >
-          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
-              <Chip
-                label={doc.clearance}
-                size="small"
-                color={doc.clearance === "Public" ? "success" : "default"}
-                sx={{ height: 18, fontSize: "0.64rem", fontWeight: 700, borderRadius: 0.75 }}
-              />
-              {doc.isDeleted && (
-                <Chip
-                  label="Soft-Deleted"
-                  size="small"
-                  sx={{
-                    height: 18,
-                    fontSize: "0.62rem",
-                    fontWeight: 700,
-                    borderRadius: 0.75,
-                    bgcolor: alpha("#F59E0B", 0.15),
-                    color: "#D97706",
-                    border: "1px solid",
-                    borderColor: alpha("#F59E0B", 0.4),
-                  }}
-                />
-              )}
-            </Box>
-            <Typography
-              variant="caption"
-              sx={{
-                fontSize: "0.68rem",
-                fontWeight: 700,
-                color: typeBadge.color,
-              }}
-            >
-              {doc.ocrAccuracy}% OCR
-            </Typography>
-          </Box>
+        <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap", mb: doc.shelfLocation ? 1 : 0 }}>
+          {doc.category && (
+            <Chip
+              label={doc.category}
+              size="small"
+              variant="outlined"
+              sx={{ height: 20, fontSize: "0.68rem", fontWeight: 600, borderRadius: 1 }}
+            />
+          )}
+          {doc.status === "Processing" && (
+            <Chip
+              label="Processing"
+              size="small"
+              color="info"
+              variant="outlined"
+              sx={{ height: 20, fontSize: "0.68rem", fontWeight: 700, borderRadius: 1 }}
+            />
+          )}
+          {doc.status === "Failed" && (
+            <Chip
+              label="Failed"
+              size="small"
+              color="error"
+              variant="outlined"
+              sx={{ height: 20, fontSize: "0.68rem", fontWeight: 700, borderRadius: 1 }}
+            />
+          )}
+          {doc.isDeleted && (
+            <Chip
+              label="In Vault"
+              size="small"
+              color="warning"
+              variant="outlined"
+              sx={{ height: 20, fontSize: "0.68rem", fontWeight: 700, borderRadius: 1 }}
+            />
+          )}
+        </Stack>
 
+        {doc.shelfLocation && (
           <Typography
             variant="caption"
+            noWrap
             sx={{
               color: "text.secondary",
-              fontSize: "0.75rem",
-              lineHeight: 1.45,
-              display: "-webkit-box",
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: "vertical",
-              overflow: "hidden",
-            }}
-          >
-            {doc.summary}
-          </Typography>
-
-          <Typography
-            variant="caption"
-            sx={{
-              color: "text.secondary",
-              fontSize: "0.7rem",
+              fontSize: "0.72rem",
               display: "flex",
               alignItems: "center",
               gap: 0.5,
             }}
           >
-            <PlaceOutlinedIcon sx={{ fontSize: 13 }} />
-            {doc.shelfLocation}
+            <PlaceOutlinedIcon sx={{ fontSize: 14, flexShrink: 0 }} />
+            <Box component="span" sx={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+              {doc.shelfLocation}
+            </Box>
           </Typography>
-        </Box>
+        )}
       </Box>
 
-      {/* Card Bottom: Uploaded by & File Stats */}
       <Box
         sx={{
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
+          gap: 1,
           pt: 1,
           borderTop: "1px solid",
           borderColor: "divider",
         }}
       >
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0 }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, minWidth: 0 }}>
           <Avatar
             sx={{
               width: 22,
@@ -219,13 +227,11 @@ export default function DocumentCard({
           </Avatar>
           <Typography
             variant="caption"
+            noWrap
             sx={{
               color: "text.secondary",
               fontWeight: 600,
-              fontSize: "0.75rem",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
+              fontSize: "0.74rem",
             }}
           >
             {doc.uploadedBy?.name || "Records Officer"}
@@ -241,7 +247,7 @@ export default function DocumentCard({
             flexShrink: 0,
           }}
         >
-          {doc.fileSize}
+          {doc.ingestedDate ? `${doc.ingestedDate} · ${doc.fileSize}` : doc.fileSize}
         </Typography>
       </Box>
     </Paper>

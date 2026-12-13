@@ -6,6 +6,7 @@ import MenuItem from "@mui/material/MenuItem";
 import ListItemIcon from "@mui/material/ListItemIcon";
 import ListItemText from "@mui/material/ListItemText";
 import Divider from "@mui/material/Divider";
+import Tooltip from "@mui/material/Tooltip";
 
 // Icons
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
@@ -14,6 +15,7 @@ import ContentCopyRoundedIcon from "@mui/icons-material/ContentCopyRounded";
 import PlaceOutlinedIcon from "@mui/icons-material/PlaceOutlined";
 import FolderOpenRoundedIcon from "@mui/icons-material/FolderOpenRounded";
 import DriveFileRenameOutlineRoundedIcon from "@mui/icons-material/DriveFileRenameOutlineRounded";
+import DriveFileMoveOutlinedIcon from "@mui/icons-material/DriveFileMoveOutlined";
 import DeleteOutlineRoundedIcon from "@mui/icons-material/DeleteOutlineRounded";
 import RestoreFromTrashRoundedIcon from "@mui/icons-material/RestoreFromTrashRounded";
 
@@ -27,8 +29,11 @@ interface DocumentContextMenuProps {
   onAskAi: (doc: ArchiveDocument) => void;
   onCopyText: (text: string, label: string) => void;
   isDeletedMode?: boolean;
+  onMoveDocument?: (doc: ArchiveDocument) => void;
   onRestoreDocument?: (doc: ArchiveDocument) => void;
   onDeleteDocument?: (doc: ArchiveDocument) => void;
+  canDelete?: boolean;
+  isMutating?: boolean;
 }
 
 export function DocumentContextMenu({
@@ -39,9 +44,19 @@ export function DocumentContextMenu({
   onAskAi,
   onCopyText,
   isDeletedMode = false,
+  onMoveDocument,
   onRestoreDocument,
   onDeleteDocument,
+  canDelete = true,
+  isMutating = false,
 }: DocumentContextMenuProps) {
+  const isOptimistic = Boolean(doc && typeof doc.id !== "number");
+  const deleteDisabled = isMutating || isOptimistic || !canDelete;
+  const deleteTooltip = isOptimistic
+    ? "Wait until archiving finishes"
+    : !canDelete
+      ? "Only the uploader or an administrator can move this record"
+      : "";
   return (
     <Menu
       anchorEl={anchorEl}
@@ -114,10 +129,27 @@ export function DocumentContextMenu({
         <ListItemText primary="Copy Shelf Location" />
       </MenuItem>
 
+      {!isDeletedMode && onMoveDocument && (
+        <MenuItem
+          disabled={isMutating}
+          onClick={() => {
+            if (doc) onMoveDocument(doc);
+            onClose();
+          }}
+          sx={{ fontSize: "0.82rem", py: 1 }}
+        >
+          <ListItemIcon>
+            <DriveFileMoveOutlinedIcon sx={{ fontSize: 18 }} />
+          </ListItemIcon>
+          <ListItemText primary="Move to Folder…" />
+        </MenuItem>
+      )}
+
       {isDeletedMode && onRestoreDocument && (
         <>
           <Divider sx={{ my: 0.5 }} />
           <MenuItem
+            disabled={isMutating || !canDelete}
             onClick={() => {
               if (doc) onRestoreDocument(doc);
               onClose();
@@ -135,18 +167,23 @@ export function DocumentContextMenu({
       {!isDeletedMode && onDeleteDocument && (
         <>
           <Divider sx={{ my: 0.5 }} />
-          <MenuItem
-            onClick={() => {
-              if (doc) onDeleteDocument(doc);
-              onClose();
-            }}
-            sx={{ fontSize: "0.82rem", py: 1, color: "error.main" }}
-          >
-            <ListItemIcon sx={{ color: "error.main" }}>
-              <DeleteOutlineRoundedIcon sx={{ fontSize: 18 }} />
-            </ListItemIcon>
-            <ListItemText primary="Soft-Delete Record" />
-          </MenuItem>
+          <Tooltip title={deleteTooltip} placement="left">
+            <span>
+              <MenuItem
+                disabled={deleteDisabled}
+                onClick={() => {
+                  if (doc) onDeleteDocument(doc);
+                  onClose();
+                }}
+                sx={{ fontSize: "0.82rem", py: 1, color: "error.main" }}
+              >
+                <ListItemIcon sx={{ color: "error.main" }}>
+                  <DeleteOutlineRoundedIcon sx={{ fontSize: 18 }} />
+                </ListItemIcon>
+                <ListItemText primary="Move to Retention Vault" />
+              </MenuItem>
+            </span>
+          </Tooltip>
         </>
       )}
     </Menu>

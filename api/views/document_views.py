@@ -302,7 +302,7 @@ async def delete_document(
 
 
     doc.is_deleted = True
-    doc.updated_at = datetime.now(manila_tz)
+    doc.updated_at = datetime.now(manila_tz).replace(tzinfo=None)
 
 
     await db.commit()

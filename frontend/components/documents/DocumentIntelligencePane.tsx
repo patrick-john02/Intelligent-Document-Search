@@ -45,9 +45,13 @@ import GavelRoundedIcon from "@mui/icons-material/GavelRounded";
 import PictureAsPdfRoundedIcon from "@mui/icons-material/PictureAsPdfRounded";
 import TableChartRoundedIcon from "@mui/icons-material/TableChartRounded";
 import ArticleRoundedIcon from "@mui/icons-material/ArticleRounded";
+import DeleteOutlineRoundedIcon from "@mui/icons-material/DeleteOutlineRounded";
+import RestoreFromTrashRoundedIcon from "@mui/icons-material/RestoreFromTrashRounded";
+import DownloadRoundedIcon from "@mui/icons-material/DownloadRounded";
 import CircularProgress from "@mui/material/CircularProgress";
 
 import { ArchiveDocument, ArchiveFolder } from "./types";
+import { formatFileFormatLabel, formatOrderNo } from "./documentsUtils";
 
 export type IntelligenceTab = "dossier" | "mayumi" | "audit";
 
@@ -66,6 +70,11 @@ interface DocumentIntelligencePaneProps {
   activeTab: IntelligenceTab;
   onTabChange: (tab: IntelligenceTab) => void;
   onOpenDocument?: (doc: ArchiveDocument) => void;
+  onDownloadDocument?: (doc: ArchiveDocument) => void;
+  onDeleteDocument?: (doc: ArchiveDocument) => void;
+  onRestoreDocument?: (doc: ArchiveDocument) => void;
+  canDeleteDocument?: (doc: ArchiveDocument) => boolean;
+  isMutatingDocument?: boolean;
 }
 
 export default function DocumentIntelligencePane({
@@ -76,6 +85,11 @@ export default function DocumentIntelligencePane({
   activeTab,
   onTabChange,
   onOpenDocument,
+  onDownloadDocument,
+  onDeleteDocument,
+  onRestoreDocument,
+  canDeleteDocument,
+  isMutatingDocument = false,
 }: DocumentIntelligencePaneProps) {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("lg"));
@@ -315,7 +329,9 @@ export default function DocumentIntelligencePane({
                 maxWidth: { xs: 200, sm: 260, lg: isExpanded ? 380 : 220 },
               }}
             >
-              {document ? `${document.orderNo} • ${document.title}` : "Digital Archive Custody"}
+              {document
+                ? [formatOrderNo(document.orderNo), document.title].filter(Boolean).join(" · ")
+                : "Digital Archive Custody"}
             </Typography>
           </Box>
         </Box>
@@ -426,24 +442,19 @@ export default function DocumentIntelligencePane({
         <Box sx={{ flex: 1, overflowY: "auto", p: 2.25, display: "flex", flexDirection: "column", gap: 2 }}>
           {document ? (
             <>
-              {/* Document Title & Key Badges */}
               <Box>
                 <Typography variant="subtitle1" sx={{ fontWeight: 800, lineHeight: 1.3, mb: 1, color: "text.primary" }}>
                   {document.title}
                 </Typography>
-                <Stack direction="row" spacing={0.75} sx={{ flexWrap: "wrap", gap: 0.5 }}>
-                  <Chip
-                    label={document.orderNo}
-                    size="small"
-                    color="primary"
-                    sx={{ fontWeight: 700, height: 22, fontSize: "0.72rem", borderRadius: 1 }}
-                  />
-                  <Chip
-                    label={`Series ${document.seriesYear}`}
-                    size="small"
-                    variant="outlined"
-                    sx={{ fontWeight: 600, height: 22, fontSize: "0.72rem", borderRadius: 1 }}
-                  />
+                <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap" }}>
+                  {formatOrderNo(document.orderNo) && (
+                    <Chip
+                      label={formatOrderNo(document.orderNo)}
+                      size="small"
+                      color="primary"
+                      sx={{ fontWeight: 700, height: 22, fontSize: "0.72rem", borderRadius: 1 }}
+                    />
+                  )}
                   <Chip
                     label={document.clearance}
                     size="small"
@@ -452,6 +463,8 @@ export default function DocumentIntelligencePane({
                         ? "error"
                         : document.clearance === "Restricted"
                         ? "warning"
+                        : document.clearance === "Public"
+                        ? "success"
                         : "default"
                     }
                     sx={{ fontWeight: 700, height: 22, fontSize: "0.72rem", borderRadius: 1 }}
@@ -460,36 +473,69 @@ export default function DocumentIntelligencePane({
                     label={document.category}
                     size="small"
                     variant="outlined"
-                    color="secondary"
+                    sx={{ fontWeight: 600, height: 22, fontSize: "0.72rem", borderRadius: 1 }}
+                  />
+                  <Chip
+                    label={document.isDeleted ? "In Retention Vault" : document.status}
+                    size="small"
+                    variant="outlined"
+                    color={
+                      document.isDeleted
+                        ? "warning"
+                        : document.status === "Indexed"
+                        ? "success"
+                        : document.status === "Failed"
+                        ? "error"
+                        : "info"
+                    }
                     sx={{ fontWeight: 600, height: 22, fontSize: "0.72rem", borderRadius: 1 }}
                   />
                 </Stack>
               </Box>
 
-              {/* Physical Vault & Custody */}
+              {/* Archival Metadata & Physical Custody */}
               <Paper variant="outlined" sx={{ p: 1.75, borderRadius: 1.5, bgcolor: "action.hover" }}>
-                <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 0.5 }}>
+                <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 1 }}>
                   <PlaceOutlinedIcon sx={{ fontSize: 17, color: "primary.main" }} />
                   <Typography variant="caption" sx={{ fontWeight: 700, textTransform: "uppercase", color: "text.secondary" }}>
-                    Physical Archival Coordinates
+                    Archival Registry & Custody
                   </Typography>
                 </Stack>
-                <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                  {document.shelfLocation}
-                </Typography>
-                <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
-                  Custodial Vault: Office of the Municipal Assessor
-                </Typography>
+                <Stack spacing={0.75}>
+                  <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>Order No.:</Typography>
+                    <Typography variant="caption" sx={{ fontWeight: 700, textAlign: "right" }}>
+                      {formatOrderNo(document.orderNo, "Pending extraction")}
+                    </Typography>
+                  </Box>
+                  <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>Series Year:</Typography>
+                    <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                      {document.seriesYear || "—"}
+                    </Typography>
+                  </Box>
+                  <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>Shelf Coordinates:</Typography>
+                    <Typography variant="caption" sx={{ fontWeight: 700, textAlign: "right" }}>
+                      {document.shelfLocation || "Not assigned"}
+                    </Typography>
+                  </Box>
+                  <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>Uploaded By:</Typography>
+                    <Typography variant="caption" sx={{ fontWeight: 600, textAlign: "right" }}>
+                      {[document.uploadedBy?.name, document.uploadedBy?.division].filter(Boolean).join(" · ") || "Unknown"}
+                    </Typography>
+                  </Box>
+                </Stack>
               </Paper>
 
-              {/* Executive Summary */}
               {document.summary && (
                 <Box>
                   <Typography
                     variant="caption"
                     sx={{ fontWeight: 700, textTransform: "uppercase", color: "text.secondary", display: "block", mb: 0.75 }}
                   >
-                    Executive Summary
+                    Summary
                   </Typography>
                   <Paper variant="outlined" sx={{ p: 1.75, borderRadius: 1.5 }}>
                     <Typography variant="body2" sx={{ fontSize: "0.82rem", lineHeight: 1.6, color: "text.secondary" }}>
@@ -499,7 +545,6 @@ export default function DocumentIntelligencePane({
                 </Box>
               )}
 
-              {/* Topics / Tags */}
               {document.tags && document.tags.length > 0 && (
                 <Box>
                   <Typography
@@ -508,7 +553,7 @@ export default function DocumentIntelligencePane({
                   >
                     Indexed Subject Topics
                   </Typography>
-                  <Stack direction="row" spacing={0.75} sx={{ flexWrap: "wrap", gap: 0.5 }}>
+                  <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap" }}>
                     {document.tags.map((tag, idx) => (
                       <Chip
                         key={idx}
@@ -522,7 +567,7 @@ export default function DocumentIntelligencePane({
                 </Box>
               )}
 
-              {/* File Specifications Table */}
+              {/* File Specifications */}
               <Box>
                 <Typography
                   variant="caption"
@@ -532,45 +577,41 @@ export default function DocumentIntelligencePane({
                 </Typography>
                 <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 1.5 }}>
                   <Stack spacing={0.75}>
-                    <Box sx={{ display: "flex", justifyContent: "space-between" }}>
+                    <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
                       <Typography variant="caption" sx={{ color: "text.secondary" }}>Format:</Typography>
-                      <Typography
-                        variant="caption"
-                        sx={{
-                          fontWeight: 700,
-                          color:
-                            document.fileType === "xlsx"
-                              ? "#10B981"
-                              : document.fileType === "docx"
-                              ? "#3B82F6"
-                              : "#EF4444",
-                        }}
-                      >
-                        {document.fileType === "xlsx"
-                          ? "Excel Spreadsheet (.xlsx)"
-                          : document.fileType === "docx"
-                          ? "Word Document (.docx)"
-                          : "PDF Document (.pdf)"}
+                      <Typography variant="caption" sx={{ fontWeight: 700, color: "text.primary" }}>
+                        {formatFileFormatLabel(document.fileExtension, document.fileType)}
                       </Typography>
                     </Box>
-                    <Box sx={{ display: "flex", justifyContent: "space-between" }}>
-                      <Typography variant="caption" sx={{ color: "text.secondary" }}>File Size & Pages:</Typography>
+                    {document.fileName && (
+                      <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                        <Typography variant="caption" sx={{ color: "text.secondary" }}>File Name:</Typography>
+                        <Typography variant="caption" noWrap sx={{ fontWeight: 600, maxWidth: 200 }}>
+                          {document.fileName}
+                        </Typography>
+                      </Box>
+                    )}
+                    <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                      <Typography variant="caption" sx={{ color: "text.secondary" }}>Size & Version:</Typography>
                       <Typography variant="caption" sx={{ fontWeight: 600 }}>
-                        {document.fileSize} • {document.pageCount} pages
+                        {document.fileSize} · {document.version}
+                        {document.pageCount > 0 ? ` · ${document.pageCount} pages` : ""}
                       </Typography>
                     </Box>
-                    <Box sx={{ display: "flex", justifyContent: "space-between" }}>
-                      <Typography variant="caption" sx={{ color: "text.secondary" }}>Ingestion Date:</Typography>
+                    <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                      <Typography variant="caption" sx={{ color: "text.secondary" }}>Date Added:</Typography>
                       <Typography variant="caption" sx={{ fontWeight: 600 }}>
-                        {document.ingestedDate}
+                        {document.ingestedDate || "—"}
                       </Typography>
                     </Box>
-                    <Box sx={{ display: "flex", justifyContent: "space-between" }}>
-                      <Typography variant="caption" sx={{ color: "text.secondary" }}>OCR Accuracy:</Typography>
-                      <Typography variant="caption" sx={{ fontWeight: 700, color: "success.main" }}>
-                        {document.ocrAccuracy ? `${document.ocrAccuracy}%` : "99.2%"} Verified
-                      </Typography>
-                    </Box>
+                    {document.ocrAccuracy > 0 && (
+                      <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                        <Typography variant="caption" sx={{ color: "text.secondary" }}>OCR Accuracy:</Typography>
+                        <Typography variant="caption" sx={{ fontWeight: 700, color: "success.main" }}>
+                          {document.ocrAccuracy}%
+                        </Typography>
+                      </Box>
+                    )}
                   </Stack>
                 </Paper>
               </Box>
@@ -592,29 +633,30 @@ export default function DocumentIntelligencePane({
                       <PictureAsPdfRoundedIcon sx={{ fontSize: 17 }} />
                     )
                   }
-                  sx={{ borderRadius: 1.5, textTransform: "none", fontWeight: 700, py: 0.8 }}
+                  sx={{ py: 0.8 }}
                 >
                   Open Document File
                 </Button>
 
+                {onDownloadDocument && document.currentVersionId && (
+                  <Button
+                    variant="outlined"
+                    fullWidth
+                    size="small"
+                    onClick={() => onDownloadDocument(document)}
+                    startIcon={<DownloadRoundedIcon sx={{ fontSize: 16 }} />}
+                  >
+                    Download Original
+                  </Button>
+                )}
+
                 <Button
                   onClick={() => onTabChange("mayumi")}
                   variant="outlined"
+                  color="secondary"
                   fullWidth
                   size="small"
-                  startIcon={<AutoAwesomeRoundedIcon sx={{ fontSize: 16, color: "#EC4899" }} />}
-                  sx={{
-                    borderRadius: 1.5,
-                    textTransform: "none",
-                    fontWeight: 700,
-                    py: 0.8,
-                    borderColor: alpha("#EC4899", 0.4),
-                    color: "#DB2777",
-                    "&:hover": {
-                      borderColor: "#EC4899",
-                      bgcolor: alpha("#EC4899", 0.05),
-                    },
-                  }}
+                  startIcon={<AutoAwesomeRoundedIcon sx={{ fontSize: 16 }} />}
                 >
                   Ask Mayumi About This Record
                 </Button>
@@ -625,10 +667,53 @@ export default function DocumentIntelligencePane({
                   fullWidth
                   size="small"
                   startIcon={<ContentCopyRoundedIcon sx={{ fontSize: 15 }} />}
-                  sx={{ textTransform: "none", fontSize: "0.75rem", color: "text.secondary" }}
+                  sx={{ fontSize: "0.75rem", color: "text.secondary" }}
                 >
                   Copy Formal Archival Citation
                 </Button>
+
+                {document.isDeleted && onRestoreDocument ? (
+                  <Button
+                    variant="outlined"
+                    color="warning"
+                    fullWidth
+                    size="small"
+                    disabled={isMutatingDocument || (canDeleteDocument ? !canDeleteDocument(document) : false)}
+                    onClick={() => onRestoreDocument(document)}
+                    startIcon={<RestoreFromTrashRoundedIcon sx={{ fontSize: 16 }} />}
+                  >
+                    Restore Record
+                  </Button>
+                ) : (
+                  !document.isDeleted &&
+                  onDeleteDocument && (
+                    <Tooltip
+                      title={
+                        canDeleteDocument && !canDeleteDocument(document)
+                          ? "Only the uploader or an administrator can move this record to the Retention Vault"
+                          : ""
+                      }
+                    >
+                      <span>
+                        <Button
+                          variant="outlined"
+                          color="error"
+                          fullWidth
+                          size="small"
+                          disabled={
+                            isMutatingDocument ||
+                            typeof document.id !== "number" ||
+                            (canDeleteDocument ? !canDeleteDocument(document) : false)
+                          }
+                          onClick={() => onDeleteDocument(document)}
+                          startIcon={<DeleteOutlineRoundedIcon sx={{ fontSize: 16 }} />}
+                        >
+                          Move to Retention Vault
+                        </Button>
+                      </span>
+                    </Tooltip>
+                  )
+                )}
               </Stack>
             </>
           ) : (
@@ -977,16 +1062,18 @@ export default function DocumentIntelligencePane({
               <Typography variant="body2" sx={{ fontWeight: 700, fontSize: "0.82rem" }}>
                 Optical Character Recognition (OCR) Integrity
               </Typography>
-              <Typography variant="body2" sx={{ fontWeight: 800, color: "success.main", fontSize: "0.82rem" }}>
-                {document?.ocrAccuracy ? `${document.ocrAccuracy}%` : "99.2%"}
+              <Typography variant="body2" sx={{ fontWeight: 800, color: document?.ocrAccuracy ? "success.main" : "text.secondary", fontSize: "0.82rem" }}>
+                {document?.ocrAccuracy ? `${document.ocrAccuracy}%` : "Not available"}
               </Typography>
             </Box>
-            <LinearProgress
-              variant="determinate"
-              value={document?.ocrAccuracy || 99.2}
-              color="success"
-              sx={{ height: 5, borderRadius: 1 }}
-            />
+            {document?.ocrAccuracy ? (
+              <LinearProgress
+                variant="determinate"
+                value={document.ocrAccuracy}
+                color="success"
+                sx={{ height: 5, borderRadius: 1 }}
+              />
+            ) : null}
           </Paper>
 
           <Button
