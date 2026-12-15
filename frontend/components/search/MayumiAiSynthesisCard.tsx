@@ -1,6 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import Box from "@mui/material/Box";
 import Paper from "@mui/material/Paper";
 import Typography from "@mui/material/Typography";
@@ -9,349 +12,566 @@ import Chip from "@mui/material/Chip";
 import Button from "@mui/material/Button";
 import IconButton from "@mui/material/IconButton";
 import Tooltip from "@mui/material/Tooltip";
-import Snackbar from "@mui/material/Snackbar";
 import Alert from "@mui/material/Alert";
+import CircularProgress from "@mui/material/CircularProgress";
+import Collapse from "@mui/material/Collapse";
 import { alpha } from "@mui/material/styles";
 
-// Icons
 import AutoAwesomeRoundedIcon from "@mui/icons-material/AutoAwesomeRounded";
 import ContentCopyRoundedIcon from "@mui/icons-material/ContentCopyRounded";
 import LaunchRoundedIcon from "@mui/icons-material/LaunchRounded";
 import ChatBubbleOutlineRoundedIcon from "@mui/icons-material/ChatBubbleOutlineRounded";
-import CheckCircleRoundedIcon from "@mui/icons-material/CheckCircleRounded";
+import StopRoundedIcon from "@mui/icons-material/StopRounded";
+import ExpandMoreRoundedIcon from "@mui/icons-material/ExpandMoreRounded";
+import ExpandLessRoundedIcon from "@mui/icons-material/ExpandLessRounded";
+import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
+import OpenInNewRoundedIcon from "@mui/icons-material/OpenInNewRounded";
 
+import { ApiError, streamApi } from "@/lib/api";
+import { NoticeSeverity } from "@/components/documents/types";
 import { SearchResultItem } from "./types";
 
-interface MayumiAiSynthesisCardProps {
+export interface MayumiAiSynthesisCardProps {
   searchQuery: string;
   results: SearchResultItem[];
   onPreviewDocument: (item: SearchResultItem) => void;
   onAskAi: (item: SearchResultItem) => void;
-  onApplyFollowUpQuery?: (query: string) => void;
+  onNotify?: (message: string, severity?: NoticeSeverity) => void;
 }
+
+type StreamPhase = "idle" | "streaming" | "done" | "error";
+
+const cleanAiText = (text: string): string =>
+  text.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
 
 export default function MayumiAiSynthesisCard({
   searchQuery,
   results,
   onPreviewDocument,
   onAskAi,
-  onApplyFollowUpQuery,
+  onNotify,
 }: MayumiAiSynthesisCardProps) {
-  const [copied, setCopied] = useState(false);
+  // Ground synthesis strictly on backend-indexed documents (max 3 sources)
+  const indexedSources = useMemo(
+    () => results.filter((r) => r.processingStatus === "Indexed").slice(0, 3),
+    [results]
+  );
+  const sourceKey = useMemo(
+    () => `${searchQuery.trim().toLowerCase()}::${indexedSources.map((d) => d.id).join(",")}`,
+    [searchQuery, indexedSources]
+  );
+
+  // Client UI presentation state (keyed to sourceKey so it resets cleanly without an effect)
+  const [expandedState, setExpandedState] = useState<{ key: string; expanded: boolean }>({
+    key: sourceKey,
+    expanded: true,
+  });
+  const isExpanded = expandedState.key === sourceKey ? expandedState.expanded : true;
+
+  // Backend AI streaming state (keyed to sourceKey so query/source changes derive idle cleanly)
+  const [streamData, setStreamData] = useState<{
+    key: string;
+    phase: StreamPhase;
+    status: string;
+    text: string;
+    error: string | null;
+  }>({
+    key: sourceKey,
+    phase: "idle",
+    status: "",
+    text: "",
+    error: null,
+  });
+
+  const isCurrentKey = streamData.key === sourceKey;
+  const streamPhase: StreamPhase = isCurrentKey ? streamData.phase : "idle";
+  const streamStatus = isCurrentKey ? streamData.status : "";
+  const synthesisText = isCurrentKey ? streamData.text : "";
+  const errorMessage = isCurrentKey ? streamData.error : null;
+
+  const abortRef = useRef<AbortController | null>(null);
+
+  // Abort any in-flight SSE stream when query/sources change or on unmount
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [sourceKey]);
 
   if (!searchQuery.trim() || results.length === 0) {
     return null;
   }
 
-  // Pick top 1-3 matching documents as primary citations
-  const topCitations = results.slice(0, 3);
-  const primaryDoc = topCitations[0];
+  const primaryDoc = indexedSources[0];
 
-  // Dynamic context-aware synthesis text based on the query and top matches
-  const synthesisSummary = generateSynthesisText(searchQuery, topCitations);
-
-  const handleCopy = () => {
-    navigator.clipboard?.writeText(
-      `Mayumi AI Synthesis on "${searchQuery}":\n\n${synthesisSummary}\n\nCited Sources:\n${topCitations
-        .map((doc, idx) => `[${idx + 1}] ${doc.orderNo} - ${doc.title} (${doc.seriesYear})`)
-        .join("\n")}`
+  const handleStop = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setStreamData((prev) =>
+      prev.key === sourceKey && prev.phase === "streaming"
+        ? { ...prev, phase: prev.text ? "done" : "idle", status: "" }
+        : prev
     );
-    setCopied(true);
   };
 
-  const followUpPrompts = getFollowUpPrompts(searchQuery, primaryDoc);
+  const handleGenerateSynthesis = async () => {
+    if (indexedSources.length === 0) return;
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const runKey = sourceKey;
+    setExpandedState({ key: runKey, expanded: true });
+    setStreamData({
+      key: runKey,
+      phase: "streaming",
+      status: "Connecting to Mayumi...",
+      text: "",
+      error: null,
+    });
+
+    let rawAi = "";
+
+    const prompt = [
+      `Provide a concise, factual executive synthesis answering the archive search query: "${searchQuery.trim()}".`,
+      "Ground your summary strictly in the attached indexed documents, cite document titles or order numbers, and state clearly if any part of the query is not covered by the attached records.",
+    ].join(" ");
+
+    try {
+      await streamApi(
+        "/chat/talk/stream",
+        {
+          content: prompt,
+          conversation_id: null,
+          attachment_ids: indexedSources.map((doc) => doc.id),
+        },
+        (event, data) => {
+          if (controller.signal.aborted) return;
+
+          switch (event) {
+            case "status":
+              setStreamData((prev) =>
+                prev.key === runKey
+                  ? {
+                      ...prev,
+                      status: typeof data?.text === "string" ? data.text : "Analyzing sources...",
+                    }
+                  : prev
+              );
+              break;
+            case "reset":
+              rawAi = "";
+              setStreamData((prev) => (prev.key === runKey ? { ...prev, text: "" } : prev));
+              break;
+            case "token": {
+              rawAi += typeof data?.text === "string" ? data.text : "";
+              const visible = cleanAiText(rawAi);
+              if (visible) {
+                setStreamData((prev) => (prev.key === runKey ? { ...prev, text: visible } : prev));
+              }
+              break;
+            }
+            case "error":
+              setStreamData((prev) =>
+                prev.key === runKey
+                  ? {
+                      ...prev,
+                      phase: "error",
+                      status: "",
+                      error:
+                        typeof data?.message === "string"
+                          ? data.message
+                          : "Mayumi could not complete the synthesis.",
+                    }
+                  : prev
+              );
+              break;
+            case "done": {
+              const savedContent = data?.assistant_message?.content;
+              const finalText =
+                typeof savedContent === "string" && savedContent.trim()
+                  ? cleanAiText(savedContent)
+                  : cleanAiText(rawAi);
+              setStreamData((prev) =>
+                prev.key === runKey
+                  ? { ...prev, phase: "done", status: "", text: finalText || prev.text }
+                  : prev
+              );
+              break;
+            }
+          }
+        },
+        controller.signal
+      );
+
+      if (!controller.signal.aborted) {
+        setStreamData((prev) =>
+          prev.key === runKey && prev.phase === "streaming"
+            ? { ...prev, phase: "done", status: "" }
+            : prev
+        );
+      }
+    } catch (err: unknown) {
+      if (controller.signal.aborted || (err as Error)?.name === "AbortError") {
+        return;
+      }
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : "AI synthesis service is currently unavailable. Document results remain available below.";
+      setStreamData((prev) =>
+        prev.key === runKey ? { ...prev, phase: "error", status: "", error: message } : prev
+      );
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+    }
+  };
+
+  const handleCopy = async () => {
+    if (!synthesisText) return;
+    const citationsBlock = indexedSources
+      .map(
+        (doc, idx) =>
+          `[${idx + 1}] ${doc.orderNo || `DOC-${doc.id}`} — ${doc.title} (${doc.seriesYear || "N/A"})`
+      )
+      .join("\n");
+    const payload = `Mayumi AI Synthesis for "${searchQuery}":\n\n${synthesisText}\n\nSource Records:\n${citationsBlock}`;
+
+    if (!navigator.clipboard) {
+      onNotify?.("Clipboard is unavailable in this browser.", "error");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(payload);
+      onNotify?.("Synthesis and source references copied to clipboard.", "success");
+    } catch {
+      onNotify?.("Could not copy synthesis to clipboard.", "error");
+    }
+  };
 
   return (
-    <>
-      <Paper
-        elevation={0}
-        variant="outlined"
+    <Paper
+      component="section"
+      aria-label="Mayumi AI Grounded Synthesis"
+      elevation={0}
+      variant="outlined"
+      sx={(theme) => ({
+        p: { xs: 2, sm: 2.25 },
+        mb: 2.5,
+        borderRadius: 2,
+        borderColor: alpha(theme.palette.primary.main, 0.35),
+        bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.08 : 0.03),
+      })}
+    >
+      {/* Header Row */}
+      <Box
         sx={{
-          p: { xs: 2, sm: 2.75 },
-          mb: 3,
-          borderRadius: 2,
-          position: "relative",
-          overflow: "hidden",
-          borderColor: (theme) => alpha(theme.palette.primary.main, 0.35),
-          bgcolor: (theme) =>
-            theme.palette.mode === "dark"
-              ? alpha(theme.palette.primary.dark, 0.12)
-              : alpha(theme.palette.primary.light, 0.04),
-          backgroundImage: (theme) =>
-            theme.palette.mode === "dark"
-              ? `linear-gradient(135deg, ${alpha(theme.palette.primary.dark, 0.2)} 0%, ${alpha(
-                  theme.palette.background.paper,
-                  1
-                )} 100%)`
-              : `linear-gradient(135deg, ${alpha(theme.palette.primary.light, 0.08)} 0%, ${alpha(
-                  theme.palette.background.paper,
-                  1
-                )} 100%)`,
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 1.25,
         }}
       >
-        {/* Top Header Row */}
-        <Box
-          sx={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: 1.5,
-            mb: 1.75,
-          }}
-        >
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-            <Box
-              sx={{
-                width: 28,
-                height: 28,
-                borderRadius: 1,
-                bgcolor: (theme) => alpha(theme.palette.primary.main, 0.15),
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "primary.main",
-              }}
-            >
-              <AutoAwesomeRoundedIcon sx={{ fontSize: 17 }} />
-            </Box>
-            <Typography variant="subtitle2" sx={{ fontWeight: 700, fontSize: "0.92rem" }}>
-              Mayumi AI Executive Synthesis
-            </Typography>
-            <Chip
-              label="Smart Synthesis"
-              size="small"
-              color="primary"
-              variant="outlined"
-              sx={{
-                height: 20,
-                fontSize: "0.68rem",
-                fontWeight: 700,
-                borderRadius: 1,
-                textTransform: "uppercase",
-                letterSpacing: "0.04em",
-              }}
-            />
+        <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", minWidth: 0 }}>
+          <Box
+            sx={(theme) => ({
+              width: 30,
+              height: 30,
+              borderRadius: 1.25,
+              bgcolor: alpha(theme.palette.primary.main, 0.14),
+              color: "primary.main",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+            })}
+          >
+            <AutoAwesomeRoundedIcon sx={{ fontSize: 17 }} aria-hidden="true" />
           </Box>
 
-          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-            <Tooltip title="Copy synthesis with citations">
-              <IconButton
-                size="small"
-                onClick={handleCopy}
-                sx={{
-                  borderRadius: 1,
-                  border: "1px solid",
-                  borderColor: "divider",
-                  bgcolor: "background.paper",
-                }}
-              >
-                {copied ? (
-                  <CheckCircleRoundedIcon sx={{ fontSize: 16, color: "success.main" }} />
-                ) : (
-                  <ContentCopyRoundedIcon sx={{ fontSize: 16 }} />
-                )}
-              </IconButton>
-            </Tooltip>
-
-            {primaryDoc && (
-              <Button
-                size="small"
-                variant="outlined"
-                color="primary"
-                onClick={() => onAskAi(primaryDoc)}
-                startIcon={<ChatBubbleOutlineRoundedIcon sx={{ fontSize: 15 }} />}
-                sx={{
-                  borderRadius: 1,
-                  fontSize: "0.78rem",
-                  textTransform: "none",
-                  fontWeight: 600,
-                  bgcolor: "background.paper",
-                  height: 30,
-                }}
-              >
-                Ask Follow-up
-              </Button>
-            )}
-          </Stack>
-        </Box>
-
-        {/* Synthesized Answer Body */}
-        <Typography
-          variant="body2"
-          sx={{
-            color: "text.primary",
-            fontSize: "0.9rem",
-            lineHeight: 1.68,
-            mb: 2.25,
-            whiteSpace: "pre-line",
-          }}
-        >
-          {synthesisSummary}
-        </Typography>
-
-        {/* Cited Sources Strip */}
-        <Box
-          sx={{
-            pt: 1.75,
-            borderTop: "1px solid",
-            borderColor: "divider",
-            display: "flex",
-            flexDirection: "column",
-            gap: 1,
-          }}
-        >
-          <Typography
-            variant="caption"
-            sx={{
-              fontWeight: 700,
-              color: "text.secondary",
-              textTransform: "uppercase",
-              letterSpacing: "0.05em",
-            }}
-          >
-            Cited Directives & Legal References:
-          </Typography>
-
-          <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", gap: 1 }}>
-            {topCitations.map((doc, index) => (
+          <Box sx={{ minWidth: 0 }}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 700, fontSize: "0.9rem" }}>
+                Mayumi AI Synthesis
+              </Typography>
               <Chip
-                key={doc.id}
-                icon={<LaunchRoundedIcon sx={{ fontSize: "14px !important" }} />}
                 label={
-                  <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: 0.5 }}>
-                    <Box component="span" sx={{ fontWeight: 700 }}>
-                      [{index + 1}] {doc.orderNo}
-                    </Box>
-                    <Box component="span" sx={{ color: "text.secondary" }}>
-                      — {doc.title.length > 34 ? `${doc.title.slice(0, 34)}...` : doc.title}
-                    </Box>
-                  </Box>
+                  indexedSources.length > 0
+                    ? `${indexedSources.length} indexed ${indexedSources.length === 1 ? "source" : "sources"}`
+                    : "Awaiting indexing"
                 }
                 size="small"
+                color={indexedSources.length > 0 ? "primary" : "default"}
                 variant="outlined"
-                onClick={() => onPreviewDocument(doc)}
-                sx={{
-                  borderRadius: 1,
-                  fontSize: "0.76rem",
-                  py: 1.75,
-                  px: 0.5,
-                  cursor: "pointer",
-                  bgcolor: "background.paper",
-                  borderColor: "divider",
-                  transition: "all 0.15s ease",
-                  "&:hover": {
-                    borderColor: "primary.main",
-                    bgcolor: (theme) => alpha(theme.palette.primary.main, 0.08),
-                  },
-                }}
+                sx={{ height: 20, fontSize: "0.68rem", fontWeight: 600, borderRadius: 1 }}
               />
-            ))}
-          </Stack>
-        </Box>
-
-        {/* Suggested Follow-up Questions */}
-        {followUpPrompts.length > 0 && onApplyFollowUpQuery && (
-          <Box sx={{ mt: 2, display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-            <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 600 }}>
-              Suggested follow-ups:
-            </Typography>
-            {followUpPrompts.map((prompt) => (
-              <Chip
-                key={prompt}
-                label={prompt}
-                size="small"
-                onClick={() => onApplyFollowUpQuery(prompt)}
-                sx={{
-                  fontSize: "0.74rem",
-                  height: 24,
-                  borderRadius: 1,
-                  bgcolor: "action.hover",
-                  color: "text.secondary",
-                  border: "none",
-                  cursor: "pointer",
-                  "&:hover": {
-                    bgcolor: "action.selected",
-                    color: "primary.main",
-                  },
-                }}
-              />
-            ))}
+            </Stack>
+            {streamPhase === "idle" && (
+              <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+                {indexedSources.length > 0
+                  ? "Generate a grounded summary from the top indexed matches for this query."
+                  : "Matched documents are still processing in the backend and cannot be synthesized yet."}
+              </Typography>
+            )}
           </Box>
-        )}
-      </Paper>
+        </Stack>
 
-      {/* Copy Feedback Snackbar */}
-      <Snackbar
-        open={copied}
-        autoHideDuration={2500}
-        onClose={() => setCopied(false)}
-        anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
-      >
-        <Alert onClose={() => setCopied(false)} severity="success" variant="filled" sx={{ borderRadius: 1.5 }}>
-          Mayumi AI synthesis and citations copied to clipboard
-        </Alert>
-      </Snackbar>
-    </>
+        {/* Actions */}
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+          {streamPhase === "idle" && (
+            <>
+              <Button
+                size="small"
+                variant="contained"
+                color="primary"
+                disabled={indexedSources.length === 0}
+                onClick={handleGenerateSynthesis}
+                startIcon={<AutoAwesomeRoundedIcon sx={{ fontSize: 16 }} />}
+                sx={{
+                  borderRadius: 1.25,
+                  textTransform: "none",
+                  fontWeight: 700,
+                  fontSize: "0.8rem",
+                  minHeight: 34,
+                  boxShadow: "none",
+                }}
+              >
+                Generate Synthesis
+              </Button>
+              <Button
+                component={Link}
+                href="/chat"
+                size="small"
+                variant="outlined"
+                endIcon={<OpenInNewRoundedIcon sx={{ fontSize: 14 }} />}
+                sx={{
+                  borderRadius: 1.25,
+                  textTransform: "none",
+                  fontWeight: 600,
+                  fontSize: "0.78rem",
+                  minHeight: 34,
+                }}
+              >
+                Open AI Chat
+              </Button>
+            </>
+          )}
+
+          {streamPhase === "streaming" && (
+            <Button
+              size="small"
+              variant="outlined"
+              color="error"
+              onClick={handleStop}
+              startIcon={<StopRoundedIcon sx={{ fontSize: 16 }} />}
+              sx={{
+                borderRadius: 1.25,
+                textTransform: "none",
+                fontWeight: 600,
+                fontSize: "0.78rem",
+                minHeight: 34,
+              }}
+            >
+              Stop
+            </Button>
+          )}
+
+          {(streamPhase === "done" || streamPhase === "error") && (
+            <>
+              {synthesisText && (
+                <Tooltip title="Copy synthesis with source references">
+                  <IconButton
+                    size="small"
+                    onClick={handleCopy}
+                    aria-label="Copy synthesis with source references"
+                    sx={{
+                      borderRadius: 1.25,
+                      border: "1px solid",
+                      borderColor: "divider",
+                      bgcolor: "background.paper",
+                      minWidth: 34,
+                      minHeight: 34,
+                    }}
+                  >
+                    <ContentCopyRoundedIcon sx={{ fontSize: 16 }} />
+                  </IconButton>
+                </Tooltip>
+              )}
+
+              <Tooltip title="Regenerate synthesis">
+                <IconButton
+                  size="small"
+                  onClick={handleGenerateSynthesis}
+                  aria-label="Regenerate synthesis"
+                  sx={{
+                    borderRadius: 1.25,
+                    border: "1px solid",
+                    borderColor: "divider",
+                    bgcolor: "background.paper",
+                    minWidth: 34,
+                    minHeight: 34,
+                  }}
+                >
+                  <RefreshRoundedIcon sx={{ fontSize: 16 }} />
+                </IconButton>
+              </Tooltip>
+
+              {primaryDoc && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() => onAskAi(primaryDoc)}
+                  startIcon={<ChatBubbleOutlineRoundedIcon sx={{ fontSize: 15 }} />}
+                  sx={{
+                    borderRadius: 1.25,
+                    textTransform: "none",
+                    fontWeight: 600,
+                    fontSize: "0.78rem",
+                    bgcolor: "background.paper",
+                    minHeight: 34,
+                  }}
+                >
+                  Ask Follow-up
+                </Button>
+              )}
+
+              <IconButton
+                size="small"
+                onClick={() =>
+                  setExpandedState({ key: sourceKey, expanded: !isExpanded })
+                }
+                aria-label={isExpanded ? "Collapse synthesis" : "Expand synthesis"}
+                aria-expanded={isExpanded}
+                sx={{ minWidth: 34, minHeight: 34 }}
+              >
+                {isExpanded ? <ExpandLessRoundedIcon /> : <ExpandMoreRoundedIcon />}
+              </IconButton>
+            </>
+          )}
+        </Stack>
+      </Box>
+
+      {/* Streaming / Result / Error Body */}
+      <Collapse in={streamPhase !== "idle" && isExpanded}>
+        <Box sx={{ mt: 2 }}>
+          {streamPhase === "streaming" && (
+            <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", mb: synthesisText ? 1.5 : 0 }}>
+              <CircularProgress size={16} color="primary" />
+              <Typography
+                variant="caption"
+                aria-live="polite"
+                sx={{ color: "text.secondary", fontWeight: 600 }}
+              >
+                {streamStatus || "Synthesizing grounded answer..."}
+              </Typography>
+            </Stack>
+          )}
+
+          {errorMessage && (
+            <Alert
+              severity="warning"
+              variant="outlined"
+              action={
+                <Button
+                  color="inherit"
+                  size="small"
+                  onClick={handleGenerateSynthesis}
+                  sx={{ textTransform: "none", fontWeight: 600 }}
+                >
+                  Retry
+                </Button>
+              }
+              sx={{ mb: synthesisText ? 1.5 : 0, borderRadius: 1.5, fontSize: "0.82rem" }}
+            >
+              {errorMessage}
+            </Alert>
+          )}
+
+          {synthesisText && (
+            <Box
+              sx={{
+                color: "text.primary",
+                fontSize: "0.88rem",
+                lineHeight: 1.65,
+                "& p": { mt: 0, mb: 1.25 },
+                "& p:last-child": { mb: 0 },
+                "& ul, & ol": { mt: 0, mb: 1.25, pl: 2.5 },
+                "& li": { mb: 0.5 },
+                "& code": {
+                  fontFamily: "monospace",
+                  fontSize: "0.82rem",
+                  px: 0.5,
+                  py: 0.15,
+                  borderRadius: 0.75,
+                  bgcolor: "action.hover",
+                },
+              }}
+            >
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>{synthesisText}</ReactMarkdown>
+            </Box>
+          )}
+
+          {/* Grounded Source Chips & Disclaimer */}
+          {indexedSources.length > 0 && (synthesisText || streamPhase === "streaming") && (
+            <Box
+              sx={{
+                mt: 2,
+                pt: 1.5,
+                borderTop: "1px solid",
+                borderColor: "divider",
+              }}
+            >
+              <Typography
+                variant="caption"
+                sx={{
+                  fontWeight: 700,
+                  color: "text.secondary",
+                  textTransform: "uppercase",
+                  letterSpacing: "0.04em",
+                  display: "block",
+                  mb: 1,
+                }}
+              >
+                Attached Source Records
+              </Typography>
+
+              <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", gap: 0.75, mb: 1.25 }}>
+                {indexedSources.map((doc, idx) => (
+                  <Chip
+                    key={doc.id}
+                    icon={<LaunchRoundedIcon sx={{ fontSize: "14px !important" }} />}
+                    label={`[${idx + 1}] ${doc.orderNo || `DOC-${doc.id}`} — ${
+                      doc.title.length > 36 ? `${doc.title.slice(0, 36)}…` : doc.title
+                    }`}
+                    size="small"
+                    variant="outlined"
+                    onClick={() => onPreviewDocument(doc)}
+                    sx={{
+                      maxWidth: "100%",
+                      borderRadius: 1.25,
+                      minHeight: 30,
+                      fontSize: "0.75rem",
+                      fontWeight: 600,
+                      bgcolor: "background.paper",
+                      cursor: "pointer",
+                    }}
+                  />
+                ))}
+              </Stack>
+
+              <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+                AI-generated summary grounded in the attached indexed records. Always verify statutory
+                details against the source directives above.
+              </Typography>
+            </Box>
+          )}
+        </Box>
+      </Collapse>
+    </Paper>
   );
-}
-
-// Generates intelligent conversational synthesis based on search query & retrieved citations
-function generateSynthesisText(query: string, citations: SearchResultItem[]): string {
-  const q = query.toLowerCase();
-
-  if (q.includes("tax") || q.includes("penalty") || q.includes("property")) {
-    return `Based on review of ${citations[0]?.orderNo || "official directives"} [1], local government units apply a statutory 2% monthly penalty surcharge on delinquent real property assessments, capped at a maximum ceiling of 72 months (144% total surcharge). Municipal treasurers are directed to execute mandatory collection notices prior to levy proceedings.\n\nFurthermore, automated treasury collections must interface with the central archival repository under circular directives [2] to ensure transparent reconciliation and audit trails.`;
-  }
-
-  if (q.includes("franchise") || q.includes("utility") || q.includes("legal")) {
-    return `Under formal legal opinions [1], municipalities maintain legislative authority to levy local franchise taxes on commercial public utilities operating within local boundaries, provided no specific national statutory exemption is explicitly mandated by charter. Review the full opinion regarding telecommunications infrastructure and regional tax jurisdiction [2].`;
-  }
-
-  if (q.includes("intake") || q.includes("scan") || q.includes("procedure") || q.includes("sop")) {
-    return `Pursuant to standard operating procedures [1], incoming official paper documents undergo mandatory physical intake inspection, barcode tracking registration, and high-speed multi-page OCR scanning. Records are filed according to Cabinet and Shelf physical coordinates before digital ingestion into the searchable repository.`;
-  }
-
-  if (q.includes("audit") || q.includes("receipt") || q.includes("revenue")) {
-    return `Official revenue directives [1] and audit circulars [2] require municipal and provincial treasury offices to maintain daily electronic ledger synchronizations. Compliance supervisors conduct quarterly physical and digital reconciliations to prevent collection discrepancies.`;
-  }
-
-  // General synthesis fallback
-  const first = citations[0];
-  const second = citations[1];
-  let text = `Based on the archival records indexed for "${query}", the governing directive is ${first.title} (${first.orderNo}) [1]. ${first.summary || first.excerptSnippet}`;
-  if (second) {
-    text += ` Additionally, ${second.orderNo} [2] provides complementary guidance on ${second.category.toLowerCase()} and compliance filing.`;
-  }
-  return text;
-}
-
-function getFollowUpPrompts(query: string, doc?: SearchResultItem): string[] {
-  const q = query.toLowerCase();
-  if (q.includes("tax") || q.includes("penalty")) {
-    return [
-      "What is the maximum penalty ceiling?",
-      "Can delinquent surcharges be waived?",
-      "How are notices served to property owners?",
-    ];
-  }
-  if (q.includes("franchise") || q.includes("legal")) {
-    return [
-      "Which public utilities are tax-exempt?",
-      "What are the LGC provisions on local franchise?",
-      "Are telecommunications towers subject to tax?",
-    ];
-  }
-  if (q.includes("intake") || q.includes("scan")) {
-    return [
-      "What scanner resolution is required?",
-      "How are barcode coordinates assigned?",
-      "What is the document disposition schedule?",
-    ];
-  }
-  return [
-    `Summarize obligations under ${doc?.orderNo || "this order"}`,
-    "Which offices are covered by this circular?",
-    "Show related historical directives",
-  ];
 }

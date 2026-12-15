@@ -158,7 +158,7 @@ export default function DocumentPreviewDialog({
             }}
           >
             <Typography variant="body2" sx={{ lineHeight: 1.7, fontStyle: "italic" }}>
-              "<Highlighter text={item.excerptSnippet} query={searchQuery} />"
+              &ldquo;<Highlighter text={item.excerptSnippet} query={searchQuery} />&rdquo;
             </Typography>
           </Box>
         </Box>
@@ -167,7 +167,7 @@ export default function DocumentPreviewDialog({
         {item.tags && item.tags.length > 0 && (
           <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", mt: 2 }}>
             {item.tags.map((tag) => (
-              <Chip key={tag} label={tag} size="small" variant="outlined" sx={{ borderRadius: 1 }} />
+              <Chip key={tag.name} label={tag.name} size="small" variant="outlined" sx={{ borderRadius: 1 }} />
             ))}
           </Box>
         )}

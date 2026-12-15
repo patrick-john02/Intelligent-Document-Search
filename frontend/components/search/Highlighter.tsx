@@ -14,8 +14,9 @@ export default function Highlighter({ text, query }: HighlighterProps) {
     return <>{text}</>;
   }
 
-  // Extract individual search words (minimum 2 chars)
+  // Extract individual search words (strip phrase quotes, minimum 2 chars)
   const words = query
+    .replace(/"/g, " ")
     .trim()
     .split(/\s+/)
     .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))

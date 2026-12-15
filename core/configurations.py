@@ -17,6 +17,8 @@ class AppSettings(BaseSettings):
     POSTGRES_DB: str    
     POSTGRES_PORT: int
     HOST: str
+
+    REDIS_URL: str = "redis://localhost:6379/0"
     
     GROQ:str
     GROQ_MODEL: str = "qwen/qwen3-32b"
@@ -72,6 +74,8 @@ chat_model = ChatGroq(
     max_retries=1,            # fail fast instead of silent long backoff
     timeout=20,
 )
+
+
 
 supervisor_model = ChatGoogleGenerativeAI(
     model=app_settings.GEMINI_MODEL,
