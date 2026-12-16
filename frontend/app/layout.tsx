@@ -5,6 +5,7 @@ import { ThemeProvider } from "@mui/material/styles";
 import CssBaseline from "@mui/material/CssBaseline";
 import { AuthProvider } from "@/context/AuthContext";
 import { BookmarkProvider } from "@/context/BookmarkContext";
+import QueryProvider from "@/components/QueryProvider";
 import theme from "../theme";
 import "./globals.css";
 
@@ -41,7 +42,9 @@ export default function RootLayout({
           <ThemeProvider theme={theme}>
             <CssBaseline />
             <AuthProvider>
-              <BookmarkProvider>{children}</BookmarkProvider>
+              <QueryProvider>
+                <BookmarkProvider>{children}</BookmarkProvider>
+              </QueryProvider>
             </AuthProvider>
           </ThemeProvider>
         </AppRouterCacheProvider>

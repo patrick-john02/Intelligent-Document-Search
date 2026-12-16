@@ -100,7 +100,8 @@ export interface ApiDocument {
 
 export const getAllDocuments = () => api.get<ApiDocument[]>("/documents/all");
 
-export const getDocument = (documentId: number) => api.get<ApiDocument>(`/documents/${documentId}`);
+export const getDocument = (documentId: number, signal?: AbortSignal) =>
+  api.get<ApiDocument>(`/documents/${documentId}`, { signal });
 
 // ---------- Soft delete / Retention Vault ----------
 

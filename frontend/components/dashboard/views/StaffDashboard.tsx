@@ -3,6 +3,7 @@
 import React, { useCallback, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -18,6 +19,7 @@ import FileUploadOutlinedIcon from "@mui/icons-material/FileUploadOutlined";
 import { useAuth } from "@/context/AuthContext";
 import { ApiError } from "@/lib/api";
 import { getDocument } from "@/lib/documentsApi";
+import { STALE_TIMES, queryKeys } from "@/lib/queryKeys";
 import { apiDocumentToArchive } from "@/components/documents/documentMapper";
 import { ArchiveDocument } from "@/components/documents/types";
 import DocumentPreviewModal from "@/components/documents/preview/DocumentPreviewModal";
@@ -32,6 +34,7 @@ import StaffKpiGrid from "../staff/StaffKpiGrid";
 export default function StaffDashboard() {
   const { user } = useAuth();
   const router = useRouter();
+  const queryClient = useQueryClient();
 
   const {
     analytics,
@@ -58,26 +61,33 @@ export default function StaffDashboard() {
   const [previewingDocId, setPreviewingDocId] = useState<number | null>(null);
   const [previewNotice, setPreviewNotice] = useState<DashboardNotice | null>(null);
 
-  const handlePreviewDocument = useCallback(async (documentId: number) => {
-    setPreviewingDocId(documentId);
-    setPreviewNotice(null);
-    try {
-      const apiDoc = await getDocument(documentId);
-      setPreviewDoc(apiDocumentToArchive(apiDoc));
-    } catch (err) {
-      const message =
-        err instanceof ApiError
-          ? err.status === 404
-            ? "This document is no longer available."
-            : err.status === 403
-            ? "You do not have clearance to open this document."
-            : err.message
-          : "Could not open document preview. Please try again.";
-      setPreviewNotice({ message, severity: "error" });
-    } finally {
-      setPreviewingDocId(null);
-    }
-  }, []);
+  const handlePreviewDocument = useCallback(
+    async (documentId: number) => {
+      setPreviewingDocId(documentId);
+      setPreviewNotice(null);
+      try {
+        const apiDoc = await queryClient.fetchQuery({
+          queryKey: queryKeys.documents.detail(documentId),
+          queryFn: ({ signal }) => getDocument(documentId, signal),
+          staleTime: STALE_TIMES.documentDetail,
+        });
+        setPreviewDoc(apiDocumentToArchive(apiDoc));
+      } catch (err) {
+        const message =
+          err instanceof ApiError
+            ? err.status === 404
+              ? "This document is no longer available."
+              : err.status === 403
+              ? "You do not have clearance to open this document."
+              : err.message
+            : "Could not open document preview. Please try again.";
+        setPreviewNotice({ message, severity: "error" });
+      } finally {
+        setPreviewingDocId(null);
+      }
+    },
+    [queryClient]
+  );
 
   const handleClosePreview = useCallback(() => {
     setPreviewDoc(null);

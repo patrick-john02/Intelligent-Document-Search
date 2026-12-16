@@ -1,6 +1,13 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import {
+  InfiniteData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { ApiError } from "@/lib/api";
 import {
   BookmarkListItem,
@@ -16,12 +23,18 @@ import {
   getRecentCitations,
   getRecentDocuments,
 } from "@/lib/dashboardApi";
+import { CACHE_POLICY, STALE_TIMES, queryKeys } from "@/lib/queryKeys";
 
 const RECENT_DOCS_LIMIT = 8;
 const MY_UPLOADS_LIMIT = 8;
 const RECENT_CITATIONS_LIMIT = 6;
 const BOOKMARKS_PAGE_SIZE = 25;
-const UPLOADS_POLL_INTERVAL_MS = 10_000;
+
+const ANALYTICS_QUERY_KEY = queryKeys.dashboard.analytics();
+const RECENT_DOCS_QUERY_KEY = queryKeys.dashboard.recentDocuments(RECENT_DOCS_LIMIT);
+const MY_UPLOADS_QUERY_KEY = queryKeys.dashboard.myUploads(MY_UPLOADS_LIMIT);
+const RECENT_CITATIONS_QUERY_KEY = queryKeys.dashboard.recentCitations(RECENT_CITATIONS_LIMIT);
+const BOOKMARKS_QUERY_KEY = queryKeys.dashboard.bookmarks(BOOKMARKS_PAGE_SIZE);
 
 export interface SectionState<T> {
   data: T;
@@ -45,9 +58,7 @@ export interface BookmarkToggleTarget {
   departmentOrder?: string | null;
 }
 
-function isAbortError(err: unknown): boolean {
-  return err instanceof DOMException && err.name === "AbortError";
-}
+type BookmarksInfiniteData = InfiniteData<BookmarkListItem[], number>;
 
 function formatApiError(err: unknown, fallback: string): string {
   if (err instanceof ApiError) {
@@ -64,360 +75,277 @@ function isActiveUpload(item: MyUploadItem): boolean {
 }
 
 export function useStaffDashboard() {
-  const [analytics, setAnalytics] = useState<SectionState<DashboardAnalytics | null>>({
-    data: null,
-    isLoading: true,
-    error: null,
-  });
-
-  const [recentDocuments, setRecentDocuments] = useState<SectionState<RecentDirective[]>>({
-    data: [],
-    isLoading: true,
-    error: null,
-  });
-
-  const [myUploads, setMyUploads] = useState<SectionState<MyUploadItem[]>>({
-    data: [],
-    isLoading: true,
-    error: null,
-  });
-
-  const [recentCitations, setRecentCitations] = useState<SectionState<RecentCitation[]>>({
-    data: [],
-    isLoading: true,
-    error: null,
-  });
-
-  const [bookmarks, setBookmarks] = useState<BookmarksSectionState>({
-    data: [],
-    isLoading: true,
-    error: null,
-    isLoadingMore: false,
-    hasMore: false,
-  });
+  const queryClient = useQueryClient();
 
   const [pendingBookmarkIds, setPendingBookmarkIds] = useState<Set<number>>(new Set());
   const pendingBookmarkRef = useRef<Set<number>>(new Set());
   const [notice, setNotice] = useState<DashboardNotice | null>(null);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   const dismissNotice = useCallback(() => setNotice(null), []);
 
-  const fetchAnalytics = useCallback(async (signal?: AbortSignal, silent = false) => {
-    if (!silent) {
-      setAnalytics((prev) => ({ ...prev, isLoading: true, error: null }));
-    }
-    try {
-      const data = await getDashboardAnalytics(signal);
-      if (!mountedRef.current) return;
-      setAnalytics({ data, isLoading: false, error: null });
-    } catch (err) {
-      if (isAbortError(err) || !mountedRef.current) return;
-      setAnalytics((prev) => ({
-        ...prev,
-        isLoading: false,
-        error: formatApiError(err, "Failed to load dashboard metrics."),
-      }));
-    }
-  }, []);
+  // 1. Summary KPI analytics (30s staleTime)
+  const analyticsQuery = useQuery({
+    queryKey: ANALYTICS_QUERY_KEY,
+    queryFn: ({ signal }) => getDashboardAnalytics(signal),
+    staleTime: STALE_TIMES.dashboardAnalytics,
+  });
 
-  const fetchRecentDocuments = useCallback(async (signal?: AbortSignal, silent = false) => {
-    if (!silent) {
-      setRecentDocuments((prev) => ({ ...prev, isLoading: true, error: null }));
-    }
-    try {
+  // 2. Recent accessible directives (30s staleTime)
+  const recentDocsQuery = useQuery({
+    queryKey: RECENT_DOCS_QUERY_KEY,
+    queryFn: async ({ signal }) => {
       const data = await getRecentDocuments(RECENT_DOCS_LIMIT, signal);
-      if (!mountedRef.current) return;
-      setRecentDocuments({
-        data: Array.isArray(data) ? data : [],
-        isLoading: false,
-        error: null,
-      });
-    } catch (err) {
-      if (isAbortError(err) || !mountedRef.current) return;
-      setRecentDocuments((prev) => ({
-        ...prev,
-        isLoading: false,
-        error: formatApiError(err, "Failed to load recent directives."),
-      }));
-    }
-  }, []);
+      return Array.isArray(data) ? data : [];
+    },
+    staleTime: STALE_TIMES.recentDocuments,
+  });
 
-  const fetchMyUploads = useCallback(async (signal?: AbortSignal, silent = false) => {
-    if (!silent) {
-      setMyUploads((prev) => ({ ...prev, isLoading: true, error: null }));
-    }
-    try {
+  // 3. My uploads: 0ms staleTime + 10s bounded polling while queued/processing; 30s once settled
+  const myUploadsQuery = useQuery({
+    queryKey: MY_UPLOADS_QUERY_KEY,
+    queryFn: async ({ signal }) => {
       const data = await getMyUploads(MY_UPLOADS_LIMIT, signal);
-      if (!mountedRef.current) return;
-      const rows = Array.isArray(data) ? data : [];
-      setMyUploads({ data: rows, isLoading: false, error: null });
-      return rows;
-    } catch (err) {
-      if (isAbortError(err) || !mountedRef.current) return;
-      setMyUploads((prev) => ({
-        ...prev,
-        isLoading: false,
-        error: formatApiError(err, "Failed to load your uploads."),
-      }));
-      return undefined;
-    }
-  }, []);
+      return Array.isArray(data) ? data : [];
+    },
+    staleTime: (query) =>
+      query.state.data?.some(isActiveUpload)
+        ? STALE_TIMES.myUploadsActive
+        : STALE_TIMES.myUploadsSettled,
+    refetchInterval: (query) =>
+      query.state.data?.some(isActiveUpload) ? CACHE_POLICY.myUploadsPollMs : false,
+    refetchIntervalInBackground: false,
+  });
 
-  const fetchRecentCitations = useCallback(async (signal?: AbortSignal) => {
-    setRecentCitations((prev) => ({ ...prev, isLoading: true, error: null }));
-    try {
+  // 4. Verified AI citations (30s staleTime)
+  const recentCitationsQuery = useQuery({
+    queryKey: RECENT_CITATIONS_QUERY_KEY,
+    queryFn: async ({ signal }) => {
       const data = await getRecentCitations(RECENT_CITATIONS_LIMIT, signal);
-      if (!mountedRef.current) return;
-      setRecentCitations({
-        data: Array.isArray(data) ? data : [],
-        isLoading: false,
-        error: null,
-      });
-    } catch (err) {
-      if (isAbortError(err) || !mountedRef.current) return;
-      setRecentCitations((prev) => ({
-        ...prev,
-        isLoading: false,
-        error: formatApiError(err, "Failed to load recent AI citations."),
-      }));
-    }
-  }, []);
+      return Array.isArray(data) ? data : [];
+    },
+    staleTime: STALE_TIMES.recentCitations,
+  });
 
-  const fetchBookmarks = useCallback(async (signal?: AbortSignal) => {
-    setBookmarks((prev) => ({ ...prev, isLoading: true, error: null }));
-    try {
-      const data = await getBookmarks(BOOKMARKS_PAGE_SIZE, 0, signal);
-      if (!mountedRef.current) return;
-      const rows = Array.isArray(data) ? data : [];
-      setBookmarks({
-        data: rows,
-        isLoading: false,
-        error: null,
-        isLoadingMore: false,
-        hasMore: rows.length === BOOKMARKS_PAGE_SIZE,
-      });
-    } catch (err) {
-      if (isAbortError(err) || !mountedRef.current) return;
-      setBookmarks((prev) => ({
-        ...prev,
-        isLoading: false,
-        isLoadingMore: false,
-        error: formatApiError(err, "Failed to load bookmarked directives."),
-      }));
-    }
-  }, []);
+  // 5. Bookmarked directives with offset pagination (60s staleTime)
+  const bookmarksQuery = useInfiniteQuery({
+    queryKey: BOOKMARKS_QUERY_KEY,
+    initialPageParam: 0,
+    queryFn: async ({ pageParam, signal }) => {
+      const data = await getBookmarks(BOOKMARKS_PAGE_SIZE, pageParam, signal);
+      return Array.isArray(data) ? data : [];
+    },
+    getNextPageParam: (lastPage, allPages) => {
+      if (lastPage.length < BOOKMARKS_PAGE_SIZE) return undefined;
+      return allPages.reduce((sum, page) => sum + page.length, 0);
+    },
+    staleTime: STALE_TIMES.bookmarks,
+  });
 
-  const loadMoreBookmarks = useCallback(async () => {
-    if (bookmarks.isLoadingMore || !bookmarks.hasMore) return;
-    const nextOffset = bookmarks.data.length;
-    setBookmarks((prev) => ({ ...prev, isLoadingMore: true, error: null }));
-    try {
-      const nextPage = await getBookmarks(BOOKMARKS_PAGE_SIZE, nextOffset);
-      if (!mountedRef.current) return;
-      const rows = Array.isArray(nextPage) ? nextPage : [];
-      setBookmarks((prev) => {
-        const existingIds = new Set(prev.data.map((b) => b.document_id));
-        const merged = [...prev.data, ...rows.filter((r) => !existingIds.has(r.document_id))];
-        return {
-          ...prev,
-          data: merged,
-          isLoadingMore: false,
-          hasMore: rows.length === BOOKMARKS_PAGE_SIZE,
-        };
-      });
-    } catch (err) {
-      if (!mountedRef.current) return;
-      setBookmarks((prev) => ({
-        ...prev,
-        isLoadingMore: false,
-        error: formatApiError(err, "Failed to load more bookmarks."),
-      }));
-    }
-  }, [bookmarks.data.length, bookmarks.hasMore, bookmarks.isLoadingMore]);
+  const uploadsList = useMemo(() => myUploadsQuery.data ?? [], [myUploadsQuery.data]);
+  const hasActiveUploads = useMemo(() => uploadsList.some(isActiveUpload), [uploadsList]);
 
-  // Initial parallel fetch across all staff dashboard endpoints
-  useEffect(() => {
-    const controller = new AbortController();
-    void Promise.allSettled([
-      fetchAnalytics(controller.signal),
-      fetchRecentDocuments(controller.signal),
-      fetchMyUploads(controller.signal),
-      fetchRecentCitations(controller.signal),
-      fetchBookmarks(controller.signal),
-    ]);
-    return () => controller.abort();
-  }, [
-    fetchAnalytics,
-    fetchRecentDocuments,
-    fetchMyUploads,
-    fetchRecentCitations,
-    fetchBookmarks,
-  ]);
-
-  const hasActiveUploads = useMemo(
-    () => myUploads.data.some(isActiveUpload),
-    [myUploads.data]
-  );
-
-  // Track previous upload statuses so we refresh analytics/recent docs when an upload finishes indexing
+  // When an upload transitions from active -> indexed, invalidate analytics & recent documents
   const prevUploadStatusesRef = useRef<Map<number, MyUploadItem["status"]>>(new Map());
   useEffect(() => {
+    const previousStatuses = prevUploadStatusesRef.current;
+    const newlyIndexed = uploadsList.some((item) => {
+      const prev = previousStatuses.get(item.version_id);
+      return item.status === "indexed" && prev !== undefined && prev !== "indexed";
+    });
+
     const nextMap = new Map<number, MyUploadItem["status"]>();
-    for (const item of myUploads.data) {
+    for (const item of uploadsList) {
       nextMap.set(item.version_id, item.status);
     }
     prevUploadStatusesRef.current = nextMap;
-  }, [myUploads.data]);
 
-  // Bounded polling only while uploads are queued or processing
-  useEffect(() => {
-    if (!hasActiveUploads) return;
+    if (newlyIndexed) {
+      void queryClient.invalidateQueries({ queryKey: ANALYTICS_QUERY_KEY });
+      void queryClient.invalidateQueries({ queryKey: RECENT_DOCS_QUERY_KEY });
+    }
+  }, [uploadsList, queryClient]);
 
-    let activeController: AbortController | null = null;
-
-    const timer = window.setInterval(async () => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      activeController?.abort();
-      activeController = new AbortController();
-
-      const previousStatuses = prevUploadStatusesRef.current;
-      const latest = await fetchMyUploads(activeController.signal, true);
-      if (!latest || !mountedRef.current) return;
-
-      const newlyIndexed = latest.some((item) => {
-        const prev = previousStatuses.get(item.version_id);
-        return item.status === "indexed" && prev !== undefined && prev !== "indexed";
-      });
-
-      if (newlyIndexed) {
-        void Promise.allSettled([
-          fetchAnalytics(undefined, true),
-          fetchRecentDocuments(undefined, true),
-        ]);
+  // Flatten paginated bookmark pages while deduplicating by document_id
+  const bookmarkItems = useMemo(() => {
+    const pages = bookmarksQuery.data?.pages ?? [];
+    const seen = new Set<number>();
+    const flattened: BookmarkListItem[] = [];
+    for (const page of pages) {
+      for (const item of page) {
+        if (!seen.has(item.document_id)) {
+          seen.add(item.document_id);
+          flattened.push(item);
+        }
       }
-    }, UPLOADS_POLL_INTERVAL_MS);
-
-    return () => {
-      window.clearInterval(timer);
-      activeController?.abort();
-    };
-  }, [hasActiveUploads, fetchMyUploads, fetchAnalytics, fetchRecentDocuments]);
+    }
+    return flattened;
+  }, [bookmarksQuery.data]);
 
   const bookmarkedIds = useMemo(
-    () => new Set(bookmarks.data.map((b) => b.document_id)),
-    [bookmarks.data]
+    () => new Set(bookmarkItems.map((b) => b.document_id)),
+    [bookmarkItems]
   );
 
-  const toggleBookmark = useCallback(
-    async (target: BookmarkToggleTarget) => {
-      const { documentId, title, departmentOrder } = target;
-      if (pendingBookmarkRef.current.has(documentId)) return;
+  // Shared lock helper so rapid clicks never trigger duplicate POST/DELETE calls
+  const lockBookmarkId = useCallback((documentId: number): boolean => {
+    if (pendingBookmarkRef.current.has(documentId)) return false;
+    pendingBookmarkRef.current.add(documentId);
+    setPendingBookmarkIds(new Set(pendingBookmarkRef.current));
+    return true;
+  }, []);
 
-      pendingBookmarkRef.current.add(documentId);
-      setPendingBookmarkIds(new Set(pendingBookmarkRef.current));
+  const unlockBookmarkId = useCallback((documentId: number) => {
+    pendingBookmarkRef.current.delete(documentId);
+    setPendingBookmarkIds(new Set(pendingBookmarkRef.current));
+  }, []);
 
-      const currentlyBookmarked = bookmarkedIds.has(documentId);
+  const deleteBookmarkMutation = useMutation({
+    mutationFn: (documentId: number) => deleteBookmark(documentId),
+  });
 
-      try {
-        if (currentlyBookmarked) {
-          await deleteBookmark(documentId);
-          if (!mountedRef.current) return;
-          setBookmarks((prev) => ({
-            ...prev,
-            data: prev.data.filter((b) => b.document_id !== documentId),
-          }));
-          setNotice({ message: "Removed directive from bookmarks.", severity: "info" });
-        } else {
-          const created = await createBookmark(documentId);
-          if (!mountedRef.current) return;
-
-          if (title) {
-            const nextItem: BookmarkListItem = {
-              document_id: created.document_id,
-              created_at: created.created_at,
-              title,
-              department_order: departmentOrder || "",
-            };
-            setBookmarks((prev) => ({
-              ...prev,
-              data: [
-                nextItem,
-                ...prev.data.filter((b) => b.document_id !== created.document_id),
-              ],
-            }));
-          } else {
-            await fetchBookmarks();
-          }
-
-          setNotice({ message: "Directive bookmarked for quick reference.", severity: "success" });
-        }
-      } catch (err) {
-        if (!mountedRef.current) return;
-        if (err instanceof ApiError && err.status === 404) {
-          setNotice({
-            message: "This directive is no longer available or you lack clearance to bookmark it.",
-            severity: "warning",
-          });
-          void fetchRecentDocuments(undefined, true);
-        } else {
-          setNotice({
-            message: formatApiError(
-              err,
-              currentlyBookmarked
-                ? "Could not remove bookmark. Please try again."
-                : "Could not bookmark directive. Please try again."
-            ),
-            severity: "error",
-          });
-        }
-      } finally {
-        pendingBookmarkRef.current.delete(documentId);
-        if (mountedRef.current) {
-          setPendingBookmarkIds(new Set(pendingBookmarkRef.current));
-        }
-      }
-    },
-    [bookmarkedIds, fetchBookmarks, fetchRecentDocuments]
-  );
+  const createBookmarkMutation = useMutation({
+    mutationFn: (documentId: number) => createBookmark(documentId),
+  });
 
   const removeBookmark = useCallback(
     async (documentId: number) => {
-      if (pendingBookmarkRef.current.has(documentId)) return;
-
-      pendingBookmarkRef.current.add(documentId);
-      setPendingBookmarkIds(new Set(pendingBookmarkRef.current));
-
+      if (!lockBookmarkId(documentId)) return;
       try {
-        await deleteBookmark(documentId);
-        if (!mountedRef.current) return;
-        setBookmarks((prev) => ({
-          ...prev,
-          data: prev.data.filter((b) => b.document_id !== documentId),
-        }));
+        await deleteBookmarkMutation.mutateAsync(documentId);
+        queryClient.setQueryData<BookmarksInfiniteData>(BOOKMARKS_QUERY_KEY, (prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            pages: prev.pages.map((page) =>
+              page.filter((b) => b.document_id !== documentId)
+            ),
+          };
+        });
         setNotice({ message: "Removed directive from bookmarks.", severity: "info" });
       } catch (err) {
-        if (!mountedRef.current) return;
         setNotice({
           message: formatApiError(err, "Could not remove bookmark. Please try again."),
           severity: "error",
         });
       } finally {
-        pendingBookmarkRef.current.delete(documentId);
-        if (mountedRef.current) {
-          setPendingBookmarkIds(new Set(pendingBookmarkRef.current));
-        }
+        unlockBookmarkId(documentId);
       }
     },
-    []
+    [deleteBookmarkMutation, lockBookmarkId, queryClient, unlockBookmarkId]
   );
+
+  const toggleBookmark = useCallback(
+    async (target: BookmarkToggleTarget) => {
+      const { documentId, title, departmentOrder } = target;
+      if (bookmarkedIds.has(documentId)) {
+        await removeBookmark(documentId);
+        return;
+      }
+
+      if (!lockBookmarkId(documentId)) return;
+      try {
+        const created = await createBookmarkMutation.mutateAsync(documentId);
+        if (title) {
+          const nextItem: BookmarkListItem = {
+            document_id: created.document_id,
+            created_at: created.created_at,
+            title,
+            department_order: departmentOrder || "",
+          };
+          queryClient.setQueryData<BookmarksInfiniteData>(BOOKMARKS_QUERY_KEY, (prev) => {
+            if (!prev) {
+              return { pages: [[nextItem]], pageParams: [0] };
+            }
+            const [firstPage = [], ...restPages] = prev.pages;
+            const dedupedFirst = [
+              nextItem,
+              ...firstPage.filter((b) => b.document_id !== created.document_id),
+            ];
+            const dedupedRest = restPages.map((page) =>
+              page.filter((b) => b.document_id !== created.document_id)
+            );
+            return { ...prev, pages: [dedupedFirst, ...dedupedRest] };
+          });
+        } else {
+          void queryClient.invalidateQueries({ queryKey: BOOKMARKS_QUERY_KEY });
+        }
+        setNotice({ message: "Directive bookmarked for quick reference.", severity: "success" });
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          setNotice({
+            message: "This directive is no longer available or you lack clearance to bookmark it.",
+            severity: "warning",
+          });
+          void queryClient.invalidateQueries({ queryKey: RECENT_DOCS_QUERY_KEY });
+        } else {
+          setNotice({
+            message: formatApiError(err, "Could not bookmark directive. Please try again."),
+            severity: "error",
+          });
+        }
+      } finally {
+        unlockBookmarkId(documentId);
+      }
+    },
+    [
+      bookmarkedIds,
+      createBookmarkMutation,
+      lockBookmarkId,
+      queryClient,
+      removeBookmark,
+      unlockBookmarkId,
+    ]
+  );
+
+  const loadMoreBookmarks = useCallback(() => {
+    if (bookmarksQuery.hasNextPage && !bookmarksQuery.isFetchingNextPage) {
+      void bookmarksQuery.fetchNextPage();
+    }
+  }, [bookmarksQuery]);
+
+  // Preserve the exact SectionState contract consumed by presentational staff cards.
+  // Using isPending ensures cached SWR data renders immediately without a skeleton flash.
+  const analytics: SectionState<DashboardAnalytics | null> = {
+    data: analyticsQuery.data ?? null,
+    isLoading: analyticsQuery.isPending,
+    error: analyticsQuery.error
+      ? formatApiError(analyticsQuery.error, "Failed to load dashboard metrics.")
+      : null,
+  };
+
+  const recentDocuments: SectionState<RecentDirective[]> = {
+    data: recentDocsQuery.data ?? [],
+    isLoading: recentDocsQuery.isPending,
+    error: recentDocsQuery.error
+      ? formatApiError(recentDocsQuery.error, "Failed to load recent directives.")
+      : null,
+  };
+
+  const myUploads: SectionState<MyUploadItem[]> = {
+    data: uploadsList,
+    isLoading: myUploadsQuery.isPending,
+    error: myUploadsQuery.error
+      ? formatApiError(myUploadsQuery.error, "Failed to load your uploads.")
+      : null,
+  };
+
+  const recentCitations: SectionState<RecentCitation[]> = {
+    data: recentCitationsQuery.data ?? [],
+    isLoading: recentCitationsQuery.isPending,
+    error: recentCitationsQuery.error
+      ? formatApiError(recentCitationsQuery.error, "Failed to load recent AI citations.")
+      : null,
+  };
+
+  const bookmarks: BookmarksSectionState = {
+    data: bookmarkItems,
+    isLoading: bookmarksQuery.isPending,
+    isLoadingMore: bookmarksQuery.isFetchingNextPage,
+    hasMore: Boolean(bookmarksQuery.hasNextPage),
+    error: bookmarksQuery.error
+      ? formatApiError(bookmarksQuery.error, "Failed to load bookmarked directives.")
+      : null,
+  };
 
   return {
     analytics,
@@ -433,10 +361,10 @@ export function useStaffDashboard() {
     toggleBookmark,
     removeBookmark,
     loadMoreBookmarks,
-    refreshAnalytics: () => void fetchAnalytics(),
-    refreshRecentDocuments: () => void fetchRecentDocuments(),
-    refreshMyUploads: () => void fetchMyUploads(),
-    refreshRecentCitations: () => void fetchRecentCitations(),
-    refreshBookmarks: () => void fetchBookmarks(),
+    refreshAnalytics: () => void analyticsQuery.refetch(),
+    refreshRecentDocuments: () => void recentDocsQuery.refetch(),
+    refreshMyUploads: () => void myUploadsQuery.refetch(),
+    refreshRecentCitations: () => void recentCitationsQuery.refetch(),
+    refreshBookmarks: () => void bookmarksQuery.refetch(),
   };
 }
