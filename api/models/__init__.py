@@ -8,3 +8,5 @@ from api.models.users import(
     SystemRole, RolePermissions, Users, UserSession,
 )
 from api.models.agents_tasks import AgentExecutions
+from api.models.bookmark import DocumentBookMark
+from api.models.conversations import ChatMessageSources

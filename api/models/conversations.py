@@ -65,20 +65,22 @@ class ChatMessages(Base):
 class ChatMessageSources(Base):
     __tablename__ = "chat_messages_sources"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    relevance_score: Mapped[float] = mapped_column(Float)
+    relevance_score: Mapped[float | None] = mapped_column(Float)
     cited_text_snippet: Mapped[str] = mapped_column(Text)
     created_at : Mapped[datetime] = mapped_column(DateTime)
 
-    message_id: Mapped[int] = mapped_column(ForeignKey("chat_messages.id"))
+    message_id: Mapped[int] = mapped_column(ForeignKey("chat_messages.id"), index=True)
     message: Mapped["ChatMessages"] = relationship(back_populates="sources")
 
-    chunk_id: Mapped[int] = mapped_column(ForeignKey("document_chunks.id"))
-    chunk: Mapped["DocumentChunks"] = relationship(back_populates="cms_sources")
+    chunk_id: Mapped[int | None] = mapped_column(
+        ForeignKey("document_chunks.id", ondelete="SET NULL")
+    )
+    chunk: Mapped["DocumentChunks | None"] = relationship(back_populates="cms_sources")
 
     document_version_id: Mapped[int] = mapped_column(ForeignKey("document_version.id"))
     document_version: Mapped["DocumentVersion"] = relationship(back_populates="cms_sources")
 
-    page_number: Mapped[int] = mapped_column(Integer)
+    page_number: Mapped[int | None] = mapped_column(Integer)
     bounding_box: Mapped[dict[str, object]] = mapped_column("bounding_box", JSON, default=dict)
     
 

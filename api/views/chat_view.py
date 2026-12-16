@@ -6,6 +6,7 @@ import anyio
 import json
 
 from datetime import datetime, timezone
+from typing import Annotated
 
 from langchain_core.messages import HumanMessage, ToolMessage, AIMessage
 from langchain_core.callbacks import get_usage_metadata_callback
@@ -15,6 +16,7 @@ from tools.access.permissions import get_user_clearance_levels, clearance_filter
 from api.models.document import DocumentModel, DocumentVersion
 
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field, FiniteFloat, ValidationError
 from fastapi import(
     status, HTTPException, APIRouter, Depends, Query
 )
@@ -412,7 +414,100 @@ async def _prepare_turn(payload:ChatSchema, db:AsyncSession, current_user:Users)
 
     return conversation, user_message, initial_state, config, allowed_levels
 
-async def _save_assistant_message(db: AsyncSession, conversation_id: int, content: str, tokens_used: int) -> ChatMessages:
+SourceId = Annotated[int, Field(gt=0, le=2_147_483_647)]
+SourcePage = Annotated[int, Field(ge=0, le=2_147_483_647)]
+
+
+class _CitationArtifact(BaseModel):
+    document_id: SourceId
+    document_version_id: SourceId | None = None
+    page_number: SourcePage | None = None
+    score: FiniteFloat | None = None
+
+
+async def _add_message_citations(
+    db: AsyncSession,
+    message: ChatMessages,
+    sources: list[dict],
+    allowed_levels: list[str],
+) -> None:
+    candidates: list[_CitationArtifact] = []
+    for source in sources:
+        try:
+            candidates.append(_CitationArtifact.model_validate(source))
+        except ValidationError:
+            continue
+    if not candidates:
+        return
+
+    version_ids = {
+        source.document_version_id
+        for source in candidates
+        if source.document_version_id is not None
+    }
+    document_ids = {
+        source.document_id for source in candidates if source.document_version_id is None
+    }
+    query = (
+        select(
+            DocumentVersion.id, DocumentVersion.document_id, DocumentVersion.is_current
+        )
+        .join(DocumentModel, DocumentModel.id == DocumentVersion.document_id)
+        .where(
+            DocumentModel.is_deleted.is_(False),
+            clearance_filter(allowed_levels),
+            or_(
+                DocumentVersion.id.in_(version_ids),
+                DocumentVersion.document_id.in_(document_ids)
+                & DocumentVersion.is_current.is_(True),
+            ),
+        )
+        .order_by(DocumentVersion.id.desc())
+    )
+    version_owners: dict[int, int] = {}
+    current_versions: dict[int, int] = {}
+    for version_id, document_id, is_current in (await db.execute(query)).all():
+        version_owners[version_id] = document_id
+        if is_current:
+            current_versions.setdefault(document_id, version_id)
+
+    seen: set[tuple[int, int | None]] = set()
+    for source in candidates:
+        version_id = source.document_version_id
+        if version_id is None:
+            version_id = current_versions.get(source.document_id)
+        if version_id is None or version_owners.get(version_id) != source.document_id:
+            continue
+
+        key = (version_id, source.page_number)
+        if key in seen:
+            continue
+        seen.add(key)
+
+        # Tool artifacts may use vector-store chunk IDs. The relational version
+        # ID remains valid after reindexing replaces the document's chunks.
+        db.add(
+            ChatMessageSources(
+                message_id=message.id,
+                document_version_id=version_id,
+                page_number=source.page_number,
+                relevance_score=source.score,
+                cited_text_snippet="",
+                bounding_box={},
+                created_at=message.created_at,
+            )
+        )
+
+
+async def _save_assistant_message(
+    db: AsyncSession,
+    conversation_id: int,
+    content: str,
+    tokens_used: int,
+    *,
+    citation_sources: list[dict],
+    allowed_levels: list[str],
+) -> ChatMessages:
     msg = ChatMessages(
         conversation_id=conversation_id,
         sender_type="assistant",
@@ -422,6 +517,9 @@ async def _save_assistant_message(db: AsyncSession, conversation_id: int, conten
         created_at=datetime.now(timezone.utc).replace(tzinfo=None),
     )
     db.add(msg)
+    if citation_sources:
+        await db.flush()
+        await _add_message_citations(db, msg, citation_sources, allowed_levels)
     await db.commit()
     await db.refresh(msg)
     return msg
@@ -440,6 +538,7 @@ async def talk_to_ai(
     token = current_allowed_clearance.set(allowed_levels)
     target_token = current_target_doc_ids.set(initial_state["target_ids"] or None)   # @-targets enforced in tools
     sources: list[dict] = []
+    citation_sources: list[dict] = []
     usage_cb = None
     finalized = False
     try:
@@ -450,6 +549,13 @@ async def talk_to_ai(
         ai_content = (msgs[-1].text if msgs else "") or "No response generated."
         sources = _turn_sources(msgs)
         finalized = bool(msgs) and _is_finalized(msgs[-1])
+        if (
+            msgs
+            and isinstance(msgs[-1], AIMessage)
+            and not msgs[-1].tool_calls
+            and msgs[-1].text.strip()
+        ):
+            citation_sources = sources
     except TimeoutError:
         logger.warning("[Chat] Agent timed out (conversation_id=%s)", conversation.id)
         ai_content = "Sorry, that took too long. Please try a more specific question."
@@ -464,7 +570,14 @@ async def talk_to_ai(
 
     tokens_used = _total_tokens(usage_cb)
     _log_turn_tokens(conversation.id, usage_cb, finalized)
-    assistant_message = await _save_assistant_message(db, conversation.id, ai_content, tokens_used)
+    assistant_message = await _save_assistant_message(
+        db,
+        conversation.id,
+        ai_content,
+        tokens_used,
+        citation_sources=citation_sources,
+        allowed_levels=allowed_levels,
+    )
 
     return {
         "message": "Chat Created Successfully",
@@ -493,6 +606,7 @@ async def talk_to_ai_stream(
         token = current_allowed_clearance.set(allowed_levels)
         target_token = current_target_doc_ids.set(initial_state["target_ids"] or None)   # @-targets enforced in tools
         final_text, streamed_text, sources, usage_cb = "", "", [], None
+        citation_sources: list[dict] = []
         finalized = False
         ai_content: str | None = None        # stays None if the stream is interrupted
         assistant_message = None
@@ -533,6 +647,8 @@ async def talk_to_ai_stream(
                                             yield _sse("token", {"text": m.text})
 
                 ai_content = final_text or streamed_text or "No response generated."
+                if final_text.strip():
+                    citation_sources = sources
             except TimeoutError:
                 logger.warning("[Chat/stream] Agent timed out (conversation_id=%s)", conversation_id)
                 ai_content = "Sorry, that took too long. Please try a more specific question."
@@ -561,7 +677,14 @@ async def talk_to_ai_stream(
                     tokens_used = _total_tokens(usage_cb)
                     _log_turn_tokens(conversation_id, usage_cb, finalized)
                     async with SessionLocal() as session:   # fresh session (request session may be closed)
-                        assistant_message = await _save_assistant_message(session, conversation_id, ai_content, tokens_used)
+                        assistant_message = await _save_assistant_message(
+                            session,
+                            conversation_id,
+                            ai_content,
+                            tokens_used,
+                            citation_sources=citation_sources,
+                            allowed_levels=allowed_levels,
+                        )
                 except Exception:
                     logger.exception("[Chat/stream] Could not save the reply (conversation_id=%s)", conversation_id)
 
@@ -747,5 +870,3 @@ async def generated_reports(
     
     result = await db.execute(query)
     return result.scalars().all()
-
-    

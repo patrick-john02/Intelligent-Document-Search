@@ -15,7 +15,6 @@ if TYPE_CHECKING:
     from api.models.users import Users
     from api.models.conversations import ChatMessageSources
 
-
 from api.models.enums.docs import JobStatus, ClearanceLevel, ProposalStatus
 from api.models.base import Base
 
@@ -63,6 +62,7 @@ class DocumentModel(Base):
         default = ClearanceLevel.PUBLIC,
         nullable=False
     )
+
     
 
     created_at: Mapped[datetime] = mapped_column(DateTime)
