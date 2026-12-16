@@ -30,6 +30,24 @@ export const STALE_TIMES = {
   myUploadsSettled: 30 * SECOND,
   /** GET /api/documents/{id} — document detail metadata used by preview modal. */
   documentDetail: 60 * SECOND,
+  /** GET /api/admin/dashboard — executive summary KPI counts and period deltas. */
+  adminSummary: 30 * SECOND,
+  /** GET /api/admin/dashboard/activity-trend — monthly bucketed activity series. */
+  adminActivityTrend: 60 * SECOND,
+  /** GET /api/admin/dashboard/category-distribution — archive category counts. */
+  adminCategoryDistribution: 60 * SECOND,
+  /** GET /api/admin/dashboard/review-summary — actionable archive/text/classification review counts. */
+  adminReviewSummary: 30 * SECOND,
+  /** GET /api/admin/dashboard/recent-ingestions while any version is queued or processing. */
+  adminIngestionsActive: 0,
+  /** GET /api/admin/dashboard/recent-ingestions once all visible versions are settled. */
+  adminIngestionsSettled: 30 * SECOND,
+  /** GET /api/admin/dashboard/classification-quality — human vs ensemble agreement. */
+  adminClassificationQuality: 60 * SECOND,
+  /** GET /api/admin/dashboard/office-activity — personnel and uploads per office. */
+  adminOfficeActivity: 60 * SECOND,
+  /** GET /api/admin/dashboard/insights — surging cited document categories. */
+  adminInsights: 60 * SECOND,
 } as const;
 
 export const CACHE_POLICY = {
@@ -37,6 +55,8 @@ export const CACHE_POLICY = {
   defaultGcTime: 5 * MINUTE,
   /** Poll /dashboard/my-uploads every 10s only while items are queued or processing. */
   myUploadsPollMs: 10 * SECOND,
+  /** Poll /admin/dashboard/recent-ingestions every 10s only while items are queued or processing. */
+  adminIngestionsPollMs: 10 * SECOND,
 } as const;
 
 export const queryKeys = {
@@ -47,6 +67,18 @@ export const queryKeys = {
     myUploads: (limit: number) => ["dashboard", "my-uploads", { limit }] as const,
     recentCitations: (limit: number) => ["dashboard", "recent-citations", { limit }] as const,
     bookmarks: (pageSize: number) => ["dashboard", "bookmarks", { pageSize }] as const,
+  },
+  adminDashboard: {
+    all: ["admin-dashboard"] as const,
+    summary: () => ["admin-dashboard", "summary"] as const,
+    activityTrend: (months: number) => ["admin-dashboard", "activity-trend", { months }] as const,
+    categoryDistribution: () => ["admin-dashboard", "category-distribution"] as const,
+    reviewSummary: () => ["admin-dashboard", "review-summary"] as const,
+    recentIngestions: (limit: number) =>
+      ["admin-dashboard", "recent-ingestions", { limit }] as const,
+    classificationQuality: () => ["admin-dashboard", "classification-quality"] as const,
+    officeActivity: () => ["admin-dashboard", "office-activity"] as const,
+    insights: (limit: number) => ["admin-dashboard", "insights", { limit }] as const,
   },
   documents: {
     all: ["documents"] as const,

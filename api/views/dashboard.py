@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta
-from typing import Annotated, Literal
+from typing import Annotated
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
@@ -12,6 +12,7 @@ from sqlalchemy.orm import raiseload, selectinload
 from api.models.bookmark import DocumentBookMark
 from api.models.conversations import ChatMessages, ChatMessageSources, Conversation
 from api.models.document import DocumentModel, DocumentVersion
+from api.models.enums.docs import UploadStatus, normalize_upload_status
 from api.models.users import Users
 from api.schema.document_schema import RecArcDirSchema
 from core.dependencies import get_db
@@ -26,11 +27,7 @@ DbSession = Annotated[AsyncSession, Depends(get_db)]
 ActiveUser = Annotated[Users, Depends(get_current_active_user)]
 PageLimit = Annotated[int, Query(ge=1, le=100)]
 MAX_DATABASE_ID = 2_147_483_647
-UploadStatus = Literal["queued", "processing", "indexed", "failed", "unknown"]
 MANILA = ZoneInfo("Asia/Manila")
-PROCESSING_STAGES = frozenset(
-    {"extracting", "classifying", "chunking", "chunked", "embedding"}
-)
 
 
 class AnalyticsResponse(BaseModel):
@@ -92,18 +89,6 @@ def _owned_citations(query: Select, user: Users) -> Select:
             _visible_documents(user),
         )
     )
-
-
-def _normalize_upload_status(raw_status: str) -> UploadStatus:
-    if raw_status == "failed" or raw_status.startswith("failed:"):
-        return "failed"
-    if raw_status == "uploaded":
-        return "queued"
-    if raw_status == "indexed":
-        return "indexed"
-    if raw_status in PROCESSING_STAGES:
-        return "processing"
-    return "unknown"
 
 
 @router.get("/analytics")
@@ -179,7 +164,7 @@ async def get_my_uploads(
             document_id=document_id,
             version_id=version_id,
             file_name=file_name,
-            status=_normalize_upload_status(raw_status),
+            status=normalize_upload_status(raw_status),
         )
         for document_id, version_id, file_name, raw_status in rows
     ]

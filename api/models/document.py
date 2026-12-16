@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Mapped, mapped_column, DeclarativeBase, relationship
 from sqlalchemy import (
     String, Integer, DateTime, Date, Boolean, ForeignKey, BigInteger, Text, 
-    JSON, Float, Computed, UniqueConstraint, Index, text, true, false
+    JSON, Float, Computed, UniqueConstraint, Index, text, true, false, func
 )
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from typing import List, TYPE_CHECKING, Any
@@ -79,6 +79,9 @@ class DocumentVersion(Base):
     checksum: Mapped[str] = mapped_column(String(64), index=True)
     version_number: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(255))
+    uploaded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
 
 
     is_current: Mapped[bool] = mapped_column(Boolean, default=True)

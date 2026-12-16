@@ -4,7 +4,7 @@ from api.models.enums.docs import ClearanceLevel, CLEARANCE_ORDER, get_subordina
 
 from contextvars import ContextVar
 from typing import Optional, List
-from sqlalchemy import String, cast, func, true
+from sqlalchemy import ColumnElement, String, cast, func, true
 from api.models.document import DocumentModel
 
 current_allowed_clearance: ContextVar[Optional[List[str]]] = ContextVar("current_allowed_clearance", default=None)
@@ -62,5 +62,19 @@ def get_user_clearance_levels(
 
     # Standard default for authenticated personnel: PUBLIC and INTERNAL
     return [ClearanceLevel.PUBLIC.value, ClearanceLevel.INTERNAL.value]
+
+
+def visible_document_filters(user: Users) -> list[ColumnElement[bool]]:
+    levels = [level.lower() for level in get_user_clearance_levels(user)]
+    return [DocumentModel.is_deleted.is_(False), clearance_filter(levels)]
+
+
+def archive_review_document_filters(
+    user: Users, permissions: set[str]
+) -> list[ColumnElement[bool]]:
+    filters = visible_document_filters(user)
+    if not permissions.intersection({"*", "document:write"}):
+        filters.append(DocumentModel.created_by_id == user.id)
+    return filters
 
 

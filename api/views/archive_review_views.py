@@ -11,7 +11,7 @@ from datetime import datetime, date
 from api.models.users import Users
 from core.dependencies import get_db
 from core.security import get_current_active_user, get_user_permissions, get_user
-from tools.access.permissions import get_user_clearance_levels, clearance_filter
+from tools.access.permissions import archive_review_document_filters
 from api.models.enums.docs import ProposalStatus
 from celery import chain
 from rag.classification.labels import DOC_TYPES
@@ -29,19 +29,9 @@ from api.schema.archive_review_schema import (
 router = APIRouter(prefix="/archive", tags=["Archive Reviews"])
 
 
-def _visible_document(user: Users)->list:
-    permissions = get_user_permissions(user)
-    is_admin = "*" in permissions or "document:write" in permissions
+def _visible_document(user: Users) -> list:
+    return archive_review_document_filters(user, get_user_permissions(user))
 
-    levels = [lvl.lower() for lvl in get_user_clearance_levels(user)]
-    conditions = [
-        DocumentModel.is_deleted.is_(False), #not soft-deleted
-        clearance_filter(levels), #within the user's clearance
-    ]
-
-    if not is_admin:
-        conditions.append(DocumentModel.created_by_id == user.id)
-    return conditions
 
 async def _get_proposal(
     db:AsyncSession, 

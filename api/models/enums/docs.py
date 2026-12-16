@@ -1,4 +1,24 @@
 from enum import Enum
+from typing import Literal
+
+
+UploadStatus = Literal["queued", "processing", "indexed", "failed", "unknown"]
+PROCESSING_STAGES = frozenset(
+    {"extracting", "classifying", "chunking", "chunked", "embedding"}
+)
+
+
+def normalize_upload_status(raw_status: str) -> UploadStatus:
+    if raw_status == "failed" or raw_status.startswith("failed:"):
+        return "failed"
+    if raw_status == "uploaded":
+        return "queued"
+    if raw_status == "indexed":
+        return "indexed"
+    if raw_status in PROCESSING_STAGES:
+        return "processing"
+    return "unknown"
+
 
 class JobStatus(str, Enum):
     PENDING = "pending"
