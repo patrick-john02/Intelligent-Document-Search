@@ -2,8 +2,10 @@ from fastapi import (
     UploadFile, File, Depends, HTTPException, APIRouter, status, Form
 )
 # from rag.ingestion import process_document_task
+
 from pydantic import BaseModel
 from rag.classification.store import confirm_classification
+from tools.access.permissions import visible_document_filters
 from rag.pipeline import reindex_from_checkpoint
 from fastapi_pagination import Page, add_pagination, paginate
 from sqlalchemy import select, desc, func, update, or_
@@ -69,6 +71,7 @@ ALLOWED_EXTENSIONS = {
 #fetch all documents
 @router.get("/all",status_code=status.HTTP_200_OK, response_model=list[DocumentSchema])
 async def get_all_documents(
+    document_id: int,
     db:AsyncSession=Depends(get_db),
     current_user: Users = Depends(get_current_active_user),
 ):
@@ -76,7 +79,9 @@ async def get_all_documents(
 
     
     document_query = select(DocumentModel).where(
-        DocumentModel.is_deleted.is_(False),
+        DocumentModel.id == document_id,
+        *visible_document_filters(current_user)
+        # DocumentModel.is_deleted.is_(False),
     )
 
     if "*" in permission or "document.read_all" in permission:
@@ -176,9 +181,12 @@ async def download_document_version(
     permission = get_user_permissions(current_user)
 
     query = (
-        select(DocumentVersion).where(
+        select(DocumentVersion)
+        .join(DocumentVersion.document)
+        .where(
             DocumentVersion.id ==version_id,
-        ).options(selectinload(DocumentVersion.document))
+            *visible_document_filters(current_user)
+        )
     )
     result = await db.execute(query)
     version = result.scalar_one_or_none()

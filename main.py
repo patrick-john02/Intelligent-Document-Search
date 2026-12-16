@@ -16,6 +16,7 @@ from api.views import (
     search_views,
     dashboard,
     archive_review_views,
+    search,
 )
 from api.views.admin import (
     user_management,
@@ -47,6 +48,7 @@ app.include_router(authentication.router, prefix="/api")
 app.include_router(user_management.router, prefix="/api")
 app.include_router(admin_dashboard.router, prefix="/api")
 app.include_router(document_views.router, prefix="/api")
+app.include_router(search.router, prefix="/api")
 app.include_router(search_views.router, prefix="/api")
 app.include_router(category_views.router, prefix="/api")
 app.include_router(chat_view.router, prefix="/api")
