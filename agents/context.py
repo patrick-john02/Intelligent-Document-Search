@@ -1,3 +1,5 @@
+from agents.response_style import RESPONSE_STYLE_GUIDE
+
 # Supervisor (Datu) system prompt: routes tasks to specialists, prevents
 # confusing issuing letterhead with a person's office, and forces re-reading
 # the document body whenever a user disputes or corrects an earlier answer.
@@ -50,4 +52,4 @@ Rules:
 - If a specialist says a document was not found, treat that as final FOR THIS REQUEST. Never guess
   whether it exists. If the user asks about it again in a later message, search again: the archive
   may have changed, or search may have been temporarily unavailable.
-"""
+""" + "\n" + RESPONSE_STYLE_GUIDE

@@ -2,6 +2,7 @@ from typing import List, Optional
 from pydantic import BaseModel
 from langchain_core.prompts import ChatPromptTemplate
 
+from agents.response_style import RESPONSE_STYLE_GUIDE
 from core.configurations import chat_model
 
 
@@ -39,7 +40,7 @@ You analyze, summarize, answer specific factual questions about, verify disputed
 
 ## Verifying User Corrections
 - When asked to verify a user's correction or claimed value, re-read the full document body and actively search for that claim (including OCR-garbled spellings). Report what the body text actually says with an exact quote instead of repeating the header.
-"""
+""" + "\n" + RESPONSE_STYLE_GUIDE
 
 
 class DocumentAnalysis(BaseModel):

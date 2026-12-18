@@ -4,14 +4,17 @@ import React, { useState } from "react";
 import Box from "@mui/material/Box";
 import Paper from "@mui/material/Paper";
 import Typography from "@mui/material/Typography";
-import Stack from "@mui/material/Stack";
 import IconButton from "@mui/material/IconButton";
 import Tooltip from "@mui/material/Tooltip";
 import Divider from "@mui/material/Divider";
 import Menu from "@mui/material/Menu";
 import MenuItem from "@mui/material/MenuItem";
+import List from "@mui/material/List";
+import ListItem from "@mui/material/ListItem";
+import ListItemButton from "@mui/material/ListItemButton";
 import ListItemIcon from "@mui/material/ListItemIcon";
 import ListItemText from "@mui/material/ListItemText";
+import Drawer from "@mui/material/Drawer";
 import Dialog from "@mui/material/Dialog";
 import DialogTitle from "@mui/material/DialogTitle";
 import DialogContent from "@mui/material/DialogContent";
@@ -27,6 +30,7 @@ import MoreHorizRoundedIcon from "@mui/icons-material/MoreHorizRounded";
 import DriveFileRenameOutlineRoundedIcon from "@mui/icons-material/DriveFileRenameOutlineRounded";
 import DeleteOutlineRoundedIcon from "@mui/icons-material/DeleteOutlineRounded";
 import ChatBubbleOutlineRoundedIcon from "@mui/icons-material/ChatBubbleOutlineRounded";
+import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
 
 export interface ConversationItem {
   id: string;
@@ -41,6 +45,8 @@ interface ConversationSidebarProps {
   onNewChat: () => void;
   onRename?: (id: string, newTitle: string) => Promise<void> | void;
   onDelete?: (id: string) => Promise<void> | void;
+  mobileOpen?: boolean;
+  onMobileClose?: () => void;
 }
 
 export default function ConversationSidebar({
@@ -50,6 +56,8 @@ export default function ConversationSidebar({
   onNewChat,
   onRename,
   onDelete,
+  mobileOpen = false,
+  onMobileClose,
 }: ConversationSidebarProps) {
   // Context Menu State
   const [menuAnchorEl, setMenuAnchorEl] = useState<HTMLElement | null>(null);
@@ -134,38 +142,34 @@ export default function ConversationSidebar({
     }
   };
 
-  return (
-    <Paper
-      variant="outlined"
-      sx={{
-        width: { xs: "100%", md: "250px" },
-        borderRadius: 1.5,
-        bgcolor: "background.paper",
-        borderColor: "divider",
-        p: 1.5,
-        height: "100%",
-        display: "flex",
-        flexDirection: "column",
-        flexShrink: 0,
-        overflow: "hidden",
-      }}
-    >
-      {/* 1. Header with Title and Solo New Chat Icon */}
+  const handleSelectItem = (id: string) => {
+    onSelect(id);
+    onMobileClose?.();
+  };
+
+  const handleStartNewChat = () => {
+    onNewChat();
+    onMobileClose?.();
+  };
+
+  const renderSidebarBody = (showCloseButton: boolean) => (
+    <>
+      {/* 1. Header with Title and New Chat action */}
       <Box
         sx={{
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
           px: 0.5,
-          py: 0.5,
-          mb: 1,
+          mb: 1.25,
+          gap: 1,
         }}
       >
         <Typography
           variant="subtitle2"
           sx={{
-            fontWeight: 800,
-            fontSize: "0.88rem",
+            fontWeight: 700,
+            fontSize: "0.86rem",
             color: "text.primary",
             letterSpacing: "-0.01em",
           }}
@@ -173,120 +177,75 @@ export default function ConversationSidebar({
           Conversations
         </Typography>
 
-        {/* Solo New Chat Icon Button */}
-        <Tooltip title="New Chat" placement="right">
+        {showCloseButton && onMobileClose && (
           <IconButton
-            onClick={onNewChat}
+            onClick={onMobileClose}
             size="small"
-            sx={{
-              borderRadius: 1,
-              border: "1px solid",
-              borderColor: "divider",
-              p: 0.75,
-              color: "text.primary",
-              "&:hover": {
-                bgcolor: "action.hover",
-                borderColor: "primary.main",
-                color: "primary.main",
-              },
-            }}
-            aria-label="New Chat"
+            aria-label="Close conversations drawer"
+            sx={{ color: "text.secondary" }}
           >
-            <EditNoteRoundedIcon sx={{ fontSize: 20 }} />
+            <CloseRoundedIcon sx={{ fontSize: 18 }} />
           </IconButton>
-        </Tooltip>
+        )}
       </Box>
+
+      <Button
+        variant="outlined"
+        fullWidth
+        size="small"
+        startIcon={<EditNoteRoundedIcon sx={{ fontSize: 18 }} />}
+        onClick={handleStartNewChat}
+        sx={{
+          justifyContent: "flex-start",
+          borderRadius: 1.5,
+          py: 0.75,
+          px: 1.25,
+          mb: 1.25,
+          fontSize: "0.82rem",
+          fontWeight: 600,
+          textTransform: "none",
+          color: "text.primary",
+          borderColor: "divider",
+          "&:hover": {
+            borderColor: "primary.main",
+            bgcolor: "action.hover",
+          },
+        }}
+      >
+        New Chat
+      </Button>
 
       <Divider sx={{ mb: 1 }} />
 
-      {/* 2. Conversation List with Hover 3-Dots Action */}
+      {/* 2. Semantic Conversation List */}
       <Box
         sx={{
           flex: 1,
           minHeight: 0,
           overflowY: "auto",
-          pr: 0.5,
+          pr: 0.25,
         }}
       >
         {conversations.length > 0 ? (
-          <Stack spacing={0.5}>
+          <List dense disablePadding sx={{ display: "flex", flexDirection: "column", gap: 0.5 }}>
             {conversations.map((conv) => {
               const isSelected = conv.id === activeId;
               const isItemMenuOpen = selectedConv?.id === conv.id && isMenuOpen;
 
               return (
-                <Box
+                <ListItem
                   key={conv.id}
-                  component="div"
-                  onClick={() => onSelect(conv.id)}
-                  sx={(theme) => ({
-                    px: 1.25,
-                    py: 1,
-                    textAlign: "left",
-                    bgcolor: isSelected ? alpha(theme.palette.primary.main, 0.08) : "transparent",
-                    border: "1px solid",
-                    borderColor: isSelected ? alpha(theme.palette.primary.main, 0.25) : "transparent",
-                    borderLeft: isSelected ? "3px solid" : "3px solid transparent",
-                    borderLeftColor: isSelected ? "primary.main" : "transparent",
-                    borderRadius: 1.25,
-                    cursor: "pointer",
-                    transition: "all 0.15s ease",
-                    width: "100%",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 0.75,
-                    position: "relative",
-                    "&:hover": {
-                      bgcolor: isSelected
-                        ? alpha(theme.palette.primary.main, 0.12)
-                        : "action.hover",
-                      "& .conv-actions": {
-                        opacity: 1,
-                      },
-                    },
-                    "& .conv-actions": {
-                      opacity: isItemMenuOpen || isSelected ? 1 : 0,
-                      transition: "opacity 0.15s ease",
-                    },
-                  })}
-                >
-                  {/* Title and Timestamp */}
-                  <Box sx={{ flex: 1, minWidth: 0 }}>
-                    <Typography
-                      variant="body2"
-                      noWrap
-                      sx={{
-                        fontWeight: isSelected ? 700 : 500,
-                        color: isSelected ? "primary.main" : "text.primary",
-                        fontSize: "0.82rem",
-                        lineHeight: 1.3,
-                        mb: 0.25,
-                      }}
-                    >
-                      {conv.title}
-                    </Typography>
-                    <Typography
-                      variant="caption"
-                      sx={{
-                        color: "text.secondary",
-                        fontSize: "0.68rem",
-                        display: "block",
-                      }}
-                    >
-                      {conv.date}
-                    </Typography>
-                  </Box>
-
-                  {/* 3-Dots Action Button (Visible on Hover / Selected) */}
-                  {(onRename || onDelete) && (
-                    <Box className="conv-actions" sx={{ flexShrink: 0 }}>
+                  disablePadding
+                  secondaryAction={
+                    (onRename || onDelete) && (
                       <Tooltip title="Conversation options">
                         <IconButton
+                          edge="end"
                           size="small"
+                          className="conv-actions"
                           onClick={(e) => handleOpenMenu(e, conv)}
                           sx={{
-                            p: 0.4,
+                            p: 0.5,
                             borderRadius: 1,
                             color: isItemMenuOpen ? "primary.main" : "text.secondary",
                             bgcolor: isItemMenuOpen ? "action.selected" : "transparent",
@@ -300,25 +259,126 @@ export default function ConversationSidebar({
                           <MoreHorizRoundedIcon sx={{ fontSize: 16 }} />
                         </IconButton>
                       </Tooltip>
-                    </Box>
-                  )}
-                </Box>
+                    )
+                  }
+                  sx={{
+                    "& .conv-actions": {
+                      opacity: { xs: 1, md: isItemMenuOpen || isSelected ? 1 : 0 },
+                      transition: "opacity 0.15s ease",
+                    },
+                    "&:hover .conv-actions, &:focus-within .conv-actions": {
+                      opacity: 1,
+                    },
+                  }}
+                >
+                  <ListItemButton
+                    selected={isSelected}
+                    aria-current={isSelected ? "page" : undefined}
+                    onClick={() => handleSelectItem(conv.id)}
+                    sx={(theme) => ({
+                      px: 1.25,
+                      py: 0.85,
+                      pr: onRename || onDelete ? 4.5 : 1.25,
+                      borderRadius: 1.25,
+                      border: "1px solid",
+                      borderColor: isSelected ? alpha(theme.palette.primary.main, 0.22) : "transparent",
+                      borderLeft: "3px solid",
+                      borderLeftColor: isSelected ? "primary.main" : "transparent",
+                      "&.Mui-selected": {
+                        bgcolor: alpha(theme.palette.primary.main, 0.07),
+                        "&:hover": {
+                          bgcolor: alpha(theme.palette.primary.main, 0.11),
+                        },
+                      },
+                    })}
+                  >
+                    <ListItemText
+                      primary={conv.title}
+                      secondary={conv.date}
+                      slotProps={{
+                        primary: {
+                          variant: "body2",
+                          noWrap: true,
+                          sx: {
+                            fontWeight: isSelected ? 700 : 500,
+                            color: isSelected ? "primary.main" : "text.primary",
+                            fontSize: "0.82rem",
+                            lineHeight: 1.35,
+                          },
+                        },
+                        secondary: {
+                          variant: "caption",
+                          noWrap: true,
+                          sx: {
+                            color: "text.secondary",
+                            fontSize: "0.68rem",
+                            display: "block",
+                          },
+                        },
+                      }}
+                    />
+                  </ListItemButton>
+                </ListItem>
               );
             })}
-          </Stack>
+          </List>
         ) : (
-          /* Empty conversations state */
           <Box sx={{ p: 2, textAlign: "center", my: "auto" }}>
             <ChatBubbleOutlineRoundedIcon sx={{ fontSize: 24, color: "text.disabled", mb: 0.5 }} />
             <Typography variant="caption" sx={{ color: "text.secondary", display: "block", fontWeight: 600 }}>
               No conversations yet
             </Typography>
             <Typography variant="caption" sx={{ color: "text.disabled", fontSize: "0.7rem", display: "block", mt: 0.25 }}>
-              Click + above to start
+              Start a new chat to begin
             </Typography>
           </Box>
         )}
       </Box>
+    </>
+  );
+
+  return (
+    <>
+      {/* Desktop persistent rail */}
+      <Paper
+        variant="outlined"
+        sx={{
+          width: 260,
+          borderRadius: 2,
+          bgcolor: "background.paper",
+          borderColor: "divider",
+          p: 1.5,
+          height: "100%",
+          display: { xs: "none", md: "flex" },
+          flexDirection: "column",
+          flexShrink: 0,
+          overflow: "hidden",
+        }}
+      >
+        {renderSidebarBody(false)}
+      </Paper>
+
+      {/* Mobile temporary drawer */}
+      <Drawer
+        variant="temporary"
+        open={mobileOpen}
+        onClose={onMobileClose}
+        ModalProps={{ keepMounted: true }}
+        sx={{
+          display: { xs: "block", md: "none" },
+          zIndex: (theme) => theme.zIndex.drawer + 2,
+          "& .MuiDrawer-paper": {
+            width: 280,
+            maxWidth: "85vw",
+            p: 1.5,
+            display: "flex",
+            flexDirection: "column",
+            bgcolor: "background.paper",
+          },
+        }}
+      >
+        {renderSidebarBody(true)}
+      </Drawer>
 
       {/* 3-Dots Context Menu */}
       <Menu
@@ -435,7 +495,7 @@ export default function ConversationSidebar({
         <DialogContent sx={{ pb: 1 }}>
           <DialogContentText sx={{ fontSize: "0.85rem", color: "text.secondary" }}>
             Are you sure you want to delete{" "}
-            <strong>"{selectedConv?.title}"</strong>? All associated messages and cited excerpts will be permanently removed.
+            <strong>&ldquo;{selectedConv?.title}&rdquo;</strong>? All associated messages and cited excerpts will be permanently removed.
           </DialogContentText>
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
@@ -459,6 +519,6 @@ export default function ConversationSidebar({
           </Button>
         </DialogActions>
       </Dialog>
-    </Paper>
+    </>
   );
 }

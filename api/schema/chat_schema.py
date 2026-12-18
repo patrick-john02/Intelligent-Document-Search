@@ -1,9 +1,17 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from datetime import datetime
 from typing import Optional
 
 from api.models.enums.conv import TaskType
 from api.models.enums.conv import ReportType
+
+class ChatCitationResponse(BaseModel):
+    id: int
+    document_id: int
+    version_id: int
+    title: str
+    page_number: int | None
+
 
 class ChatMessagesResponse(BaseModel):
     id: int
@@ -12,8 +20,16 @@ class ChatMessagesResponse(BaseModel):
     is_helpful: Optional[bool] = None
     task_type: Optional[TaskType] = None
     created_at: Optional[datetime] = None
+    citations: list[ChatCitationResponse] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class PaginatedChatMessagesResponse(BaseModel):
+    items: list[ChatMessagesResponse]
+    has_more: bool
+    next_cursor: int | None
+
 
 class ConversationsResponse(BaseModel):
     id: int

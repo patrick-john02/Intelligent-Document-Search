@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { memo, useState } from "react";
 import Box from "@mui/material/Box";
 import Paper from "@mui/material/Paper";
 import Typography from "@mui/material/Typography";
@@ -25,10 +25,11 @@ import AutoAwesomeRoundedIcon from "@mui/icons-material/AutoAwesomeRounded";
 import PlaceOutlinedIcon from "@mui/icons-material/PlaceOutlined";
 import OpenInNewRoundedIcon from "@mui/icons-material/OpenInNewRounded";
 import PersonOutlineRoundedIcon from "@mui/icons-material/PersonOutlineRounded";
+import DescriptionOutlinedIcon from "@mui/icons-material/DescriptionOutlined";
 
 // Subcomponents
 import MultiAgentStepper, { PipelineStep } from "@/components/chat/MultiAgentStepper";
-import type { MentionableDocument } from "@/lib/chatApi";
+import type { ChatCitation, MentionableDocument } from "@/lib/chatApi";
 import MarkdownMessage from "@/components/chat/MarkdownMessage";
 
 export interface ReferencedDoc {
@@ -46,6 +47,7 @@ export interface ChatMessage {
   sender: "user" | "assistant";
   timestamp: string;
   text: string;
+  citations?: ChatCitation[];
   referencedDocs?: ReferencedDoc[];
   feedback?: "liked" | "disliked" | null;
   pipelineSteps?: PipelineStep[];
@@ -56,14 +58,20 @@ interface ChatMessageItemProps {
   message: ChatMessage;
   onFeedback: (msgId: string, type: "liked" | "disliked") => void;
   onRegenerate: (msgId: string) => void;
+  onOpenCitation: (citation: ChatCitation) => void;
   isGenerating?: boolean;
+  canRegenerate?: boolean;
+  regenerateDisabledReason?: string;
 }
 
-export default function ChatMessageItem({
+const ChatMessageItem = memo(function ChatMessageItem({
   message,
   onFeedback,
   onRegenerate,
+  onOpenCitation,
   isGenerating = false,
+  canRegenerate = true,
+  regenerateDisabledReason,
 }: ChatMessageItemProps) {
   const [expandedDocId, setExpandedDocId] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
@@ -107,23 +115,24 @@ export default function ChatMessageItem({
 
   if (isUser) {
     return (
-      <Box sx={{ display: "flex", justifyContent: "flex-end", width: "100%" }}>
+      <Box data-message-id={message.id} sx={{ display: "flex", justifyContent: "flex-end", width: "100%" }}>
         <Paper
           elevation={0}
           variant="outlined"
           sx={(theme) => ({
-            p: 2,
-            borderRadius: 2,
+            px: { xs: 1.5, sm: 2 },
+            py: { xs: 1.25, sm: 1.5 },
+            borderRadius: 2.5,
             bgcolor: alpha(theme.palette.primary.main, 0.05),
-            borderColor: alpha(theme.palette.primary.main, 0.18),
-            maxWidth: { xs: "100%", md: "78%" },
-            minWidth: 200,
+            borderColor: alpha(theme.palette.primary.main, 0.16),
+            maxWidth: { xs: "92%", md: "76%" },
+            minWidth: 0,
           })}
         >
           <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 0.75, gap: 2 }}>
             <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
               <Box
-                sx={(theme) => ({
+                sx={{
                   width: 20,
                   height: 20,
                   borderRadius: "50%",
@@ -132,7 +141,7 @@ export default function ChatMessageItem({
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                })}
+                }}
               >
                 <PersonOutlineRoundedIcon sx={{ fontSize: 13 }} />
               </Box>
@@ -145,13 +154,41 @@ export default function ChatMessageItem({
             </Typography>
           </Box>
 
+          {message.targetedDocs && message.targetedDocs.length > 0 && (
+            <Box sx={{ mb: 1, display: "flex", gap: 0.5, flexWrap: "wrap" }}>
+              {message.targetedDocs.map((doc) => (
+                <Chip
+                  key={doc.id}
+                  icon={<DescriptionOutlinedIcon sx={{ fontSize: "13px !important" }} />}
+                  label={doc.title}
+                  title={doc.shelfLocation ? `${doc.title} · ${doc.shelfLocation}` : doc.title}
+                  size="small"
+                  color="primary"
+                  variant="outlined"
+                  sx={{
+                    height: 22,
+                    fontSize: "0.7rem",
+                    fontWeight: 600,
+                    maxWidth: "100%",
+                    "& .MuiChip-label": {
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    },
+                  }}
+                />
+              ))}
+            </Box>
+          )}
+
           <Typography
             variant="body2"
             sx={{
               color: "text.primary",
               lineHeight: 1.6,
-              fontSize: "0.88rem",
+              fontSize: "0.9rem",
               whiteSpace: "pre-wrap",
+              overflowWrap: "anywhere",
             }}
           >
             {renderMessageContent(message.text)}
@@ -161,29 +198,36 @@ export default function ChatMessageItem({
     );
   }
 
+  const regenerateLabel =
+    !canRegenerate && regenerateDisabledReason
+      ? regenerateDisabledReason
+      : "Regenerate response";
+
   // Assistant Message Card
   return (
     <Paper
+      data-message-id={message.id}
       elevation={0}
       variant="outlined"
-      sx={(theme) => ({
-        p: 2.25,
+      sx={{
+        px: { xs: 1.5, sm: 2.5 },
+        py: { xs: 1.5, sm: 2 },
         borderRadius: 2,
         bgcolor: "background.paper",
         borderColor: "divider",
         width: "100%",
-        boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
-      })}
+        minWidth: 0,
+      }}
     >
       {/* Header */}
-      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 1.5 }}>
+      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 1.25 }}>
         <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
           <Box
             sx={(theme) => ({
               width: 24,
               height: 24,
               borderRadius: 1,
-              bgcolor: alpha(theme.palette.primary.main, 0.1),
+              bgcolor: alpha(theme.palette.primary.main, 0.08),
               color: "primary.main",
               display: "flex",
               alignItems: "center",
@@ -217,19 +261,29 @@ export default function ChatMessageItem({
         </Box>
       )}
 
-      {/* Targeted Directive Indicator */}
+      {/* Targeted Document Indicator */}
       {message.targetedDocs && message.targetedDocs.length > 0 && (
         <Box sx={{ mb: 1.5, display: "flex", gap: 0.75, flexWrap: "wrap" }}>
           {message.targetedDocs.map((doc) => (
             <Chip
               key={doc.id}
-              icon={<AutoAwesomeRoundedIcon sx={{ fontSize: "13px !important" }} />}
-              label={`Targeted: ${doc.label}${doc.shelfLocation ? ` (${doc.shelfLocation})` : ""}`}
-              title={doc.title}
+              icon={<DescriptionOutlinedIcon sx={{ fontSize: "13px !important" }} />}
+              label={`Scoped: ${doc.title}`}
+              title={doc.shelfLocation ? `${doc.title} · ${doc.shelfLocation}` : doc.title}
               size="small"
               color="primary"
               variant="outlined"
-              sx={{ height: 22, fontSize: "0.72rem", fontWeight: 700 }}
+              sx={{
+                height: 22,
+                fontSize: "0.72rem",
+                fontWeight: 600,
+                maxWidth: "100%",
+                "& .MuiChip-label": {
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                },
+              }}
             />
           ))}
         </Box>
@@ -239,6 +293,89 @@ export default function ChatMessageItem({
       <Box sx={{ mb: message.referencedDocs && message.referencedDocs.length > 0 ? 2 : 1 }}>
         <MarkdownMessage text={message.text} />
       </Box>
+
+      {!!message.citations?.length && (
+        <Box sx={{ mt: 1.5, pt: 1.25, borderTop: "1px solid", borderColor: "divider", minWidth: 0 }}>
+          <Typography
+            variant="caption"
+            sx={{
+              display: "block",
+              mb: 0.75,
+              fontWeight: 700,
+              textTransform: "uppercase",
+              letterSpacing: "0.06em",
+              color: "text.secondary",
+            }}
+          >
+            Sources
+          </Typography>
+          <Box
+            component="ul"
+            sx={{
+              m: 0,
+              p: 0,
+              listStyle: "none",
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 0.75,
+              minWidth: 0,
+            }}
+          >
+            {message.citations.map((citation) => (
+              <Box component="li" key={citation.id} sx={{ minWidth: 0, maxWidth: "100%" }}>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  aria-haspopup="dialog"
+                  onClick={() => onOpenCitation(citation)}
+                  startIcon={<DescriptionOutlinedIcon sx={{ fontSize: 15 }} />}
+                  sx={(theme) => ({
+                    px: 1.15,
+                    py: 0.45,
+                    minWidth: 0,
+                    maxWidth: "100%",
+                    justifyContent: "flex-start",
+                    alignItems: "flex-start",
+                    textAlign: "left",
+                    textTransform: "none",
+                    fontSize: "0.78rem",
+                    fontWeight: 600,
+                    lineHeight: 1.4,
+                    whiteSpace: "normal",
+                    overflowWrap: "anywhere",
+                    wordBreak: "break-word",
+                    borderRadius: 1.5,
+                    borderColor: "divider",
+                    color: "text.primary",
+                    bgcolor: alpha(theme.palette.action.hover, 0.35),
+                    "&:hover": {
+                      borderColor: "primary.main",
+                      bgcolor: alpha(theme.palette.primary.main, 0.06),
+                    },
+                    "& .MuiButton-startIcon": {
+                      mt: "2px",
+                      flexShrink: 0,
+                      color: "primary.main",
+                    },
+                  })}
+                >
+                  <span>
+                    {citation.title}
+                    {citation.page_number !== null && (
+                      <Box
+                        component="span"
+                        sx={{ color: "text.secondary", fontWeight: 500, ml: 0.5 }}
+                      >
+                        · Page {citation.page_number}
+                      </Box>
+                    )}
+                  </span>
+                </Button>
+              </Box>
+            ))}
+          </Box>
+        </Box>
+      )}
 
       {/* Referenced Documents List */}
       {message.referencedDocs && message.referencedDocs.length > 0 && (
@@ -376,6 +513,7 @@ export default function ChatMessageItem({
           display: "flex",
           justifyContent: "flex-end",
           alignItems: "center",
+          flexWrap: "wrap",
           gap: 0.5,
           mt: 1.5,
           pt: 1,
@@ -383,6 +521,19 @@ export default function ChatMessageItem({
           borderColor: "divider",
         }}
       >
+        {!canRegenerate && regenerateDisabledReason && (
+          <Typography
+            variant="caption"
+            sx={{
+              mr: "auto",
+              color: "text.secondary",
+              fontSize: "0.72rem",
+            }}
+          >
+            {regenerateDisabledReason}
+          </Typography>
+        )}
+
         {/* Copy Button with dynamic Check icon feedback */}
         <Tooltip title={copied ? "Copied to clipboard!" : "Copy response"}>
           <IconButton
@@ -391,29 +542,33 @@ export default function ChatMessageItem({
             sx={{
               borderRadius: 1,
               p: 0.75,
+              minWidth: { xs: 36, sm: "auto" },
+              minHeight: { xs: 36, sm: "auto" },
               color: copied ? "success.main" : "text.secondary",
               "&:hover": { color: copied ? "success.dark" : "text.primary" },
             }}
-            aria-label="Copy response"
+            aria-label={copied ? "Copied response" : "Copy response"}
           >
             {copied ? <CheckRoundedIcon sx={{ fontSize: 16 }} /> : <ContentCopyRoundedIcon sx={{ fontSize: 16 }} />}
           </IconButton>
         </Tooltip>
 
         {/* Regenerate Button */}
-        <Tooltip title="Regenerate response">
+        <Tooltip title={regenerateLabel}>
           <span>
             <IconButton
               size="small"
               onClick={() => onRegenerate(message.id)}
-              disabled={isGenerating}
+              disabled={isGenerating || !canRegenerate}
               sx={{
                 borderRadius: 1,
                 p: 0.75,
+                minWidth: { xs: 36, sm: "auto" },
+                minHeight: { xs: 36, sm: "auto" },
                 color: "text.secondary",
                 "&:hover": { color: "text.primary" },
               }}
-              aria-label="Regenerate response"
+              aria-label={regenerateLabel}
             >
               <RefreshRoundedIcon sx={{ fontSize: 17 }} />
             </IconButton>
@@ -428,6 +583,8 @@ export default function ChatMessageItem({
             sx={{
               borderRadius: 1,
               p: 0.75,
+              minWidth: { xs: 36, sm: "auto" },
+              minHeight: { xs: 36, sm: "auto" },
               color: message.feedback === "liked" ? "primary.main" : "text.secondary",
               "&:hover": { color: "primary.main" },
             }}
@@ -449,6 +606,8 @@ export default function ChatMessageItem({
             sx={{
               borderRadius: 1,
               p: 0.75,
+              minWidth: { xs: 36, sm: "auto" },
+              minHeight: { xs: 36, sm: "auto" },
               color: message.feedback === "disliked" ? "error.main" : "text.secondary",
               "&:hover": { color: "error.main" },
             }}
@@ -464,4 +623,6 @@ export default function ChatMessageItem({
       </Box>
     </Paper>
   );
-}
+});
+
+export default ChatMessageItem;
