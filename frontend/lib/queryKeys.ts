@@ -56,6 +56,8 @@ export const STALE_TIMES = {
   searchFacets: 60 * SECOND,
   /** GET /api/search/saved — user-owned saved searches. */
   savedSearches: 60 * SECOND,
+  /** GET /api/user_management/lists — personnel accounts directory. */
+  managedUsers: 30 * SECOND,
 } as const;
 
 export const CACHE_POLICY = {
@@ -100,5 +102,9 @@ export const queryKeys = {
     results: (req: ApiSearchRequest) => ["search", "results", req] as const,
     facets: (req: ApiFacetRequest) => ["search", "facets", req] as const,
     saved: () => ["search", "saved"] as const,
+  },
+  userManagement: {
+    all: ["user-management"] as const,
+    list: () => ["user-management", "list"] as const,
   },
 } as const;
