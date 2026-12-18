@@ -16,7 +16,7 @@ export interface SmartSearchSkeletonProps {
 
 export default function SmartSearchSkeleton({
   count = 4,
-  layout = "cards",
+  layout = "split",
 }: SmartSearchSkeletonProps) {
   if (layout === "split") {
     return (
@@ -25,18 +25,20 @@ export default function SmartSearchSkeleton({
         aria-label="Loading search results"
         sx={{
           display: "flex",
+          flexDirection: { xs: "column", md: "row" },
           borderRadius: 2,
           border: "1px solid",
           borderColor: "divider",
           bgcolor: "background.paper",
           overflow: "hidden",
-          minHeight: 520,
+          minHeight: { xs: "auto", md: 520 },
         }}
       >
         <Box
           sx={{
-            width: { md: 360, lg: 400 },
-            borderRight: "1px solid",
+            width: { xs: "100%", md: 360, lg: 400 },
+            borderRight: { xs: "none", md: "1px solid" },
+            borderBottom: { xs: "1px solid", md: "none" },
             borderColor: "divider",
             p: 2,
           }}
@@ -51,7 +53,7 @@ export default function SmartSearchSkeleton({
             ))}
           </Stack>
         </Box>
-        <Box sx={{ flex: 1, p: 3 }}>
+        <Box sx={{ flex: 1, p: { xs: 2, sm: 3 } }}>
           <Skeleton variant="text" width="35%" height={20} sx={{ mb: 1 }} />
           <Skeleton variant="text" width="75%" height={32} sx={{ mb: 2 }} />
           <Skeleton variant="rectangular" width="100%" height={72} sx={{ borderRadius: 1.5, mb: 2.5 }} />

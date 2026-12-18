@@ -1,4 +1,5 @@
-import { DocumentClearance, DocumentClearanceFilterOption } from "@/components/documents/types";
+import { DocumentClearance } from "@/components/documents/types";
+import { ClearanceLevelValue } from "@/lib/documentsApi";
 
 export type SearchMode = "smart" | "keyword";
 
@@ -10,7 +11,13 @@ export type SearchFileTypeFilter = "All" | "pdf" | "docx" | "xlsx" | "other";
 
 export type SearchProcessingStatus = "Indexed" | "Processing" | "Failed";
 
-export type SearchStatusFilter = "All" | SearchProcessingStatus;
+export type SearchStatusValue = "indexed" | "processing" | "failed";
+
+export type SearchStatusFilter = "All" | SearchStatusValue;
+
+export type SearchClearanceFilter = "All" | ClearanceLevelValue;
+
+export type SearchMatchType = "exact_reference" | "metadata" | "keyword" | "browse";
 
 export type BackendRequestState = "idle" | "loading" | "success" | "error";
 
@@ -20,8 +27,15 @@ export interface SearchDocumentTag {
   colorCode?: string;
 }
 
+export interface SearchMatchedPassage {
+  chunkId: number;
+  sectionTitle?: string;
+  pageNumber?: number;
+  excerpt: string;
+}
+
 /**
- * Normalized document record returned by the backend search endpoint.
+ * Normalized document record returned by POST /api/search/documents.
  * Backend processing status (Indexed / Processing / Failed) is preserved explicitly
  * and never conflated with client UI state.
  */
@@ -33,6 +47,7 @@ export interface SearchResultItem {
   seriesYear: number | string;
   category: string;
   clearance: DocumentClearance;
+  rawClearance: ClearanceLevelValue;
   cabinet: string;
   shelf: string;
   folder: string;
@@ -46,10 +61,14 @@ export interface SearchResultItem {
   ingestedDate: string;
   processingStatus: SearchProcessingStatus;
   ingestionStage?: string;
-  /** Only set when supplied by a backend semantic/hybrid search endpoint. */
+  /** Unbounded backend ranking score used for server-side sorting only. */
   relevanceScore?: number;
-  /** Matched passage returned by backend retrieval, or empty when metadata-only. */
+  matchType: SearchMatchType;
+  matchCount: number;
+  /** Matched passage returned by backend full-text retrieval, or empty when metadata/browse. */
   excerptSnippet: string;
+  /** All matched passages returned on this search result (up to 3 initially). */
+  matches: SearchMatchedPassage[];
   matchedPages?: number[];
   summary?: string;
   pageCount?: number;
@@ -66,8 +85,9 @@ export interface SearchResultItem {
 export interface SearchQueryState {
   query: string;
   mode: SearchMode;
-  category: string;
-  clearance: DocumentClearanceFilterOption;
+  categoryId: number | null;
+  legacyCategoryName: string | null;
+  clearance: SearchClearanceFilter;
   fileType: SearchFileTypeFilter;
   cabinet: string;
   status: SearchStatusFilter;

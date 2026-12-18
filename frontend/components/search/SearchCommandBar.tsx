@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useSyncExternalStore } from "react";
+import React, { useState, useSyncExternalStore } from "react";
 import Box from "@mui/material/Box";
 import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
@@ -21,6 +21,7 @@ import TextFieldsRoundedIcon from "@mui/icons-material/TextFieldsRounded";
 import TuneRoundedIcon from "@mui/icons-material/TuneRounded";
 import FilterListOffRoundedIcon from "@mui/icons-material/FilterListOffRounded";
 
+import { isQueryTooShort } from "./searchUrlState";
 import { SearchMode } from "./types";
 
 export interface SearchCommandBarProps {
@@ -37,12 +38,16 @@ export interface SearchCommandBarProps {
   onToggleDesktopRail?: () => void;
   onOpenMobileFilters?: () => void;
   isLoading?: boolean;
+  externalError?: string | null;
 }
 
 const noopSubscribe = () => () => {};
 const getIsMacSnapshot = () =>
   typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
 const getIsMacServerSnapshot = () => false;
+
+const SEARCH_PLACEHOLDER =
+  'Search titles, order numbers, or document text (use "quotes" for exact phrases)';
 
 export default function SearchCommandBar({
   variant,
@@ -58,18 +63,37 @@ export default function SearchCommandBar({
   onToggleDesktopRail,
   onOpenMobileFilters,
   isLoading = false,
+  externalError = null,
 }: SearchCommandBarProps) {
   const isMac = useSyncExternalStore(noopSubscribe, getIsMacSnapshot, getIsMacServerSnapshot);
   const shortcutLabel = isMac ? "⌘K" : "Ctrl+K";
+  const [submitErrorForQuery, setSubmitErrorForQuery] = useState<string | null>(null);
 
   const isHero = variant === "hero";
-  const placeholder =
-    searchMode === "smart"
-      ? "Search directives, circulars, or topics (e.g. 'property tax penalties')..."
-      : 'Search exact keywords, order no., or "exact phrase" (e.g. BLGF-DO-2024-018)...';
+  const inlineError =
+    submitErrorForQuery === draftQuery && isQueryTooShort(draftQuery)
+      ? "Enter at least 2 characters"
+      : externalError;
+
+  const handleInputChange = (value: string) => {
+    if (submitErrorForQuery !== null) {
+      setSubmitErrorForQuery(null);
+    }
+    onDraftQueryChange(value);
+  };
+
+  const handleClear = () => {
+    setSubmitErrorForQuery(null);
+    onClear();
+  };
 
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isQueryTooShort(draftQuery)) {
+      setSubmitErrorForQuery(draftQuery);
+      return;
+    }
+    setSubmitErrorForQuery(null);
     onSubmit();
   };
 
@@ -84,19 +108,22 @@ export default function SearchCommandBar({
       <Stack
         direction={{ xs: "column", sm: "row" }}
         spacing={1}
-        sx={{ alignItems: { xs: "stretch", sm: "center" } }}
+        sx={{ alignItems: { xs: "stretch", sm: "flex-start" } }}
       >
         <TextField
           fullWidth
           inputRef={inputRef}
           value={draftQuery}
-          onChange={(e) => onDraftQueryChange(e.target.value)}
-          placeholder={placeholder}
+          onChange={(e) => handleInputChange(e.target.value)}
+          placeholder={SEARCH_PLACEHOLDER}
           size={isHero ? "medium" : "small"}
+          error={Boolean(inlineError)}
+          helperText={inlineError || undefined}
           slotProps={{
             htmlInput: {
-              "aria-label": "Search documents by keyword, order number, or topic",
+              "aria-label": "Search documents by keyword, order number, or document text",
               autoComplete: "off",
+              maxLength: 300,
             },
             input: {
               startAdornment: (
@@ -113,7 +140,7 @@ export default function SearchCommandBar({
                     <Tooltip title="Clear search">
                       <IconButton
                         size="small"
-                        onClick={onClear}
+                        onClick={handleClear}
                         aria-label="Clear search query"
                         sx={{ minWidth: 32, minHeight: 32, mr: 0.25 }}
                       >
@@ -218,7 +245,7 @@ export default function SearchCommandBar({
             exclusive
             onChange={(_, next: SearchMode | null) => next && onSearchModeChange(next)}
             size="small"
-            aria-label="Search mode"
+            aria-label="Search display mode"
             sx={{
               "& .MuiToggleButton-root": {
                 borderRadius: 1.5,
@@ -230,23 +257,27 @@ export default function SearchCommandBar({
               },
             }}
           >
-            <ToggleButton value="smart" aria-label="Smart Search mode">
-              <AutoAwesomeRoundedIcon
-                sx={{ fontSize: 15, mr: 0.65, color: "primary.main" }}
-                aria-hidden="true"
-              />
-              Smart Search
-            </ToggleButton>
-            <ToggleButton value="keyword" aria-label="Exact Keyword mode">
+            <ToggleButton value="keyword" aria-label="Keyword mode">
               <TextFieldsRoundedIcon sx={{ fontSize: 15, mr: 0.65 }} aria-hidden="true" />
-              Exact Keyword
+              Keyword
+            </ToggleButton>
+            <ToggleButton value="smart" aria-label="Keyword plus AI summary mode">
+              <Tooltip title="Same results, plus an optional AI summary of the top indexed matches.">
+                <Box component="span" sx={{ display: "inline-flex", alignItems: "center" }}>
+                  <AutoAwesomeRoundedIcon
+                    sx={{ fontSize: 15, mr: 0.65, color: "primary.main" }}
+                    aria-hidden="true"
+                  />
+                  Keyword + AI summary
+                </Box>
+              </Tooltip>
             </ToggleButton>
           </ToggleButtonGroup>
 
           <Typography variant="caption" sx={{ color: "text.secondary", display: { xs: "none", sm: "inline" } }}>
             {searchMode === "smart"
-              ? "Metadata retrieval with on-demand grounded AI synthesis"
-              : 'Matches order numbers, titles, shelves, and "quoted phrases"'}
+              ? "Same keyword results, plus an optional AI summary of top indexed matches"
+              : 'Matches document text, titles, order numbers, and "quoted phrases"'}
           </Typography>
         </Stack>
 

@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import status, Depends, HTTPException, APIRouter, Query
 from fastapi_pagination import Page, add_pagination, paginate
 from sqlalchemy import select, or_, cast, String
@@ -15,13 +17,16 @@ from core.dependencies import get_db
 from core.security import get_current_active_user, get_user_permissions
 
 manila_tz = ZoneInfo("Asia/Manila")
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/documents", tags=["Document Search"])
 app = router
 add_pagination(router)
 
 
-@router.get("/search", status_code=status.HTTP_200_OK, response_model=list[DocumentSchema])
+@router.get(
+    "/search", status_code=status.HTTP_200_OK, response_model=list[DocumentSchema], deprecated=True
+)
 async def search_document(
     q: Annotated[
         str | None,
@@ -34,6 +39,7 @@ async def search_document(
     db: AsyncSession = Depends(get_db),
     current_user: Users = Depends(get_current_active_user),
 ):
+    logger.info("legacy /documents/search called", extra={"user_id": current_user.id})
     permission = get_user_permissions(current_user)
     
     query = select(DocumentModel).where(DocumentModel.is_deleted.is_(False))

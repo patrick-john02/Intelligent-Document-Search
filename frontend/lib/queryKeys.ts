@@ -8,6 +8,8 @@
  * - Binary downloads and auth endpoints are intentionally excluded from this cache.
  */
 
+import type { ApiFacetRequest, ApiSearchRequest } from "./searchApi";
+
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 
@@ -48,6 +50,12 @@ export const STALE_TIMES = {
   adminOfficeActivity: 60 * SECOND,
   /** GET /api/admin/dashboard/insights — surging cited document categories. */
   adminInsights: 60 * SECOND,
+  /** POST /api/search/documents — ranked page of results + facets. */
+  searchResults: 30 * SECOND,
+  /** POST /api/search/facets — zero-state category/clearance counts. */
+  searchFacets: 60 * SECOND,
+  /** GET /api/search/saved — user-owned saved searches. */
+  savedSearches: 60 * SECOND,
 } as const;
 
 export const CACHE_POLICY = {
@@ -86,5 +94,11 @@ export const queryKeys = {
   },
   categories: {
     all: ["categories"] as const,
+  },
+  search: {
+    all: ["search"] as const,
+    results: (req: ApiSearchRequest) => ["search", "results", req] as const,
+    facets: (req: ApiFacetRequest) => ["search", "facets", req] as const,
+    saved: () => ["search", "saved"] as const,
   },
 } as const;

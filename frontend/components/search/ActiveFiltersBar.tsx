@@ -9,15 +9,10 @@ import Button from "@mui/material/Button";
 import FormControl from "@mui/material/FormControl";
 import Select, { SelectChangeEvent } from "@mui/material/Select";
 import MenuItem from "@mui/material/MenuItem";
-import ToggleButton from "@mui/material/ToggleButton";
-import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
-import Tooltip from "@mui/material/Tooltip";
 
-import ViewStreamRoundedIcon from "@mui/icons-material/ViewStreamRounded";
-import VerticalSplitRoundedIcon from "@mui/icons-material/VerticalSplitRounded";
 import SortRoundedIcon from "@mui/icons-material/SortRounded";
 
-import { ActiveFilterChip, SearchViewLayout, SortOption } from "./types";
+import { ActiveFilterChip, SortOption } from "./types";
 
 export interface ActiveFiltersBarProps {
   totalCount: number;
@@ -26,11 +21,11 @@ export interface ActiveFiltersBarProps {
   activeQuery: string;
   sortBy: SortOption;
   onSortChange: (sort: SortOption) => void;
-  viewLayout: SearchViewLayout;
-  onViewLayoutChange: (layout: SearchViewLayout) => void;
   activeChips: ActiveFilterChip[];
   onClearAllFilters: () => void;
   isLoading?: boolean;
+  isTruncated?: boolean;
+  savedSearchesSlot?: React.ReactNode;
 }
 
 export default function ActiveFiltersBar({
@@ -40,18 +35,18 @@ export default function ActiveFiltersBar({
   activeQuery,
   sortBy,
   onSortChange,
-  viewLayout,
-  onViewLayoutChange,
   activeChips,
   onClearAllFilters,
   isLoading = false,
+  isTruncated = false,
+  savedSearchesSlot,
 }: ActiveFiltersBarProps) {
   const startIndex = totalCount === 0 ? 0 : (page - 1) * pageSize + 1;
   const endIndex = Math.min(page * pageSize, totalCount);
 
   return (
     <Box sx={{ mb: 2 }}>
-      {/* Top Row: Live Result Count + Sort + Desktop View Switcher */}
+      {/* Top Row: Live Result Count + Saved + Sort */}
       <Box
         sx={{
           display: "flex",
@@ -62,51 +57,63 @@ export default function ActiveFiltersBar({
           mb: activeChips.length > 0 ? 1.25 : 0,
         }}
       >
-        <Typography
-          variant="body2"
-          aria-live="polite"
-          aria-atomic="true"
-          sx={{ color: "text.secondary", fontWeight: 600, fontSize: "0.84rem" }}
-        >
-          {isLoading ? (
-            "Searching archive records..."
-          ) : totalCount === 0 ? (
-            activeQuery ? (
-              <>
-                No records found for{" "}
-                <Box component="span" sx={{ color: "text.primary", fontWeight: 700 }}>
-                  &ldquo;{activeQuery}&rdquo;
-                </Box>
-              </>
-            ) : (
-              "No records match the current filters"
-            )
-          ) : (
-            <>
-              Showing{" "}
-              <Box component="span" sx={{ color: "text.primary", fontWeight: 700 }}>
-                {startIndex}–{endIndex}
-              </Box>{" "}
-              of{" "}
-              <Box component="span" sx={{ color: "text.primary", fontWeight: 700 }}>
-                {totalCount}
-              </Box>{" "}
-              {totalCount === 1 ? "record" : "records"}
-              {activeQuery && (
+        <Box sx={{ minWidth: 0 }}>
+          <Typography
+            variant="body2"
+            aria-live="polite"
+            aria-atomic="true"
+            sx={{ color: "text.secondary", fontWeight: 600, fontSize: "0.84rem" }}
+          >
+            {isLoading ? (
+              "Searching archive records..."
+            ) : totalCount === 0 ? (
+              activeQuery ? (
                 <>
-                  {" "}
-                  for{" "}
+                  No records found for{" "}
                   <Box component="span" sx={{ color: "text.primary", fontWeight: 700 }}>
                     &ldquo;{activeQuery}&rdquo;
                   </Box>
                 </>
-              )}
-            </>
+              ) : (
+                "No records match the current filters"
+              )
+            ) : (
+              <>
+                Showing{" "}
+                <Box component="span" sx={{ color: "text.primary", fontWeight: 700 }}>
+                  {startIndex}–{endIndex}
+                </Box>{" "}
+                of{" "}
+                <Box component="span" sx={{ color: "text.primary", fontWeight: 700 }}>
+                  {totalCount.toLocaleString()}
+                </Box>{" "}
+                {totalCount === 1 ? "record" : "records"}
+                {activeQuery && (
+                  <>
+                    {" "}
+                    for{" "}
+                    <Box component="span" sx={{ color: "text.primary", fontWeight: 700 }}>
+                      &ldquo;{activeQuery}&rdquo;
+                    </Box>
+                  </>
+                )}
+              </>
+            )}
+          </Typography>
+          {isTruncated && !isLoading && (
+            <Typography
+              variant="caption"
+              sx={{ color: "text.secondary", display: "block", mt: 0.25 }}
+            >
+              Showing the first 10,000 matches. Refine your search to see more.
+            </Typography>
           )}
-        </Typography>
+        </Box>
 
-        <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", flexWrap: "wrap" }}>
-          <FormControl size="small" sx={{ minWidth: 160 }}>
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+          {savedSearchesSlot}
+
+          <FormControl size="small" sx={{ minWidth: 156 }}>
             <Select
               value={sortBy}
               onChange={(e: SelectChangeEvent) => onSortChange(e.target.value as SortOption)}
@@ -133,39 +140,6 @@ export default function ActiveFiltersBar({
               </MenuItem>
             </Select>
           </FormControl>
-
-          {/* Split-pane toggle is md+ only; mobile always stays in card list */}
-          <ToggleButtonGroup
-            value={viewLayout}
-            exclusive
-            onChange={(_, next: SearchViewLayout | null) => next && onViewLayoutChange(next)}
-            size="small"
-            aria-label="Results layout"
-            sx={{
-              display: { xs: "none", md: "inline-flex" },
-              "& .MuiToggleButton-root": {
-                borderRadius: 1.5,
-                px: 1.25,
-                height: 36,
-                fontSize: "0.78rem",
-                textTransform: "none",
-                fontWeight: 600,
-              },
-            }}
-          >
-            <Tooltip title="Card list view">
-              <ToggleButton value="cards" aria-label="Card list view">
-                <ViewStreamRoundedIcon sx={{ fontSize: 16, mr: 0.5 }} aria-hidden="true" />
-                List
-              </ToggleButton>
-            </Tooltip>
-            <Tooltip title="Split-pane reader">
-              <ToggleButton value="split" aria-label="Split-pane reader view">
-                <VerticalSplitRoundedIcon sx={{ fontSize: 16, mr: 0.5 }} aria-hidden="true" />
-                Split
-              </ToggleButton>
-            </Tooltip>
-          </ToggleButtonGroup>
         </Stack>
       </Box>
 
