@@ -19,6 +19,7 @@ COLUMN_GAP_FACTOR = 1.5
 COLUMN_SEPARATOR = " | "
 MIN_BOX_SCORE = 0.65 
 NOISE_BOX_SCORE = 0.30
+RASTER_IMAGE_EXTENSIONS = frozenset({"png", "jpg", "jpeg", "webp", "tiff", "tif", "bmp"})
 
 
 @dataclass
@@ -246,7 +247,7 @@ class ExtractionQualityGate:
 async def _extract_text_fallback(file_bytes: bytes, file_name: str = "") -> ExtractionResult:
     ext = file_name.lower().split(".")[-1] if "." in file_name else ""
 
-    if ext in ["png", "jpg", "jpeg", "webp", "tiff", "bmp"]:
+    if ext in RASTER_IMAGE_EXTENSIONS:
         print(f"[Extractor] '{file_name}' detected as image. Running RapidOCR...")
         text, score = await asyncio.to_thread(_extract_from_image_bytes, file_bytes)
         return ExtractionResult(text=text, is_scanned=True, ocr_score=score, extractor="rapidocr")
@@ -285,8 +286,7 @@ async def extract_text(file_bytes:bytes, file_name: str = "" )->ExtractionResult
     # markers, so it could never pass the quality gate and only wasted a full parse.
     # The interleaved engine also keeps page numbers and OCRs scanned pages individually.
     ext = file_name.lower().rsplit(".", 1)[-1] if "." in file_name else ""
-    if ext == "pdf":
-        print(f"[EXTRACTOR] '{file_name}' is a PDF; using interleaved engine.")
+    if ext == "pdf" or ext in RASTER_IMAGE_EXTENSIONS:
         return await _extract_text_fallback(file_bytes, file_name)
 
     result = await _extract_text_kreuzberg(file_bytes, file_name)

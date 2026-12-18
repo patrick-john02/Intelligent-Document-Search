@@ -4,7 +4,7 @@ LOW_OCR_SCORE=0.75
 MIN_UNCERTAIN_SPANS=3
 MIN_TEXT_PER_SCANNED_PAGE=150
 
-UNCERTAIN_SPAN = re.compile(r"\[\?(.*?)\?\]")
+UNCERTAIN_SPAN = re.compile(r"\[\?([^\]\r\n]*)\]")
 PAGE_HEADER = re.compile(r"^## Page \d+.*$", re.MULTILINE)
 
 BLANK_FIELD_PATTERNS = [
