@@ -1,5 +1,5 @@
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from sqlalchemy import String, Integer, Boolean, DateTime, Text, ForeignKey, Float, JSON, func
+from sqlalchemy import String, Integer, Boolean, DateTime, Text, ForeignKey, Float, Index, JSON, func
 from sqlalchemy import Enum as ConvEnum
 from datetime import datetime
 from enum import Enum
@@ -36,6 +36,8 @@ class Conversation(Base):
 
 class ChatMessages(Base):
     __tablename__ = "chat_messages"
+    __table_args__ = (Index("ix_chat_messages_conversation_id_id", "conversation_id", "id"),)
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     sender_type: Mapped[str] = mapped_column(String(255))
     content: Mapped[str] = mapped_column(Text, nullable=False)

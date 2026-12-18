@@ -72,8 +72,8 @@ export default function ChatEmptyState({ onSelectPrompt, onTriggerMention }: Cha
     <Box
       sx={{
         my: "auto",
-        py: 4,
-        px: { xs: 1, sm: 3 },
+        py: { xs: 2, sm: 4 },
+        px: { xs: 0.5, sm: 2 },
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
@@ -138,7 +138,7 @@ export default function ChatEmptyState({ onSelectPrompt, onTriggerMention }: Cha
               variant="outlined"
               sx={(theme) => ({
                 width: "100%",
-                p: 2,
+                p: { xs: 1.5, sm: 2 },
                 borderRadius: 2,
                 textAlign: "left",
                 display: "flex",
@@ -148,8 +148,9 @@ export default function ChatEmptyState({ onSelectPrompt, onTriggerMention }: Cha
                 bgcolor: "background.paper",
                 borderColor: "divider",
                 transition: "all 0.18s cubic-bezier(0.4, 0, 0.2, 1)",
-                gap: 1.25,
+                gap: 1,
                 height: "100%",
+                minWidth: 0,
                 "&:hover": {
                   borderColor: "primary.main",
                   bgcolor: alpha(theme.palette.primary.main, 0.03),
@@ -158,8 +159,18 @@ export default function ChatEmptyState({ onSelectPrompt, onTriggerMention }: Cha
                 },
               })}
             >
-              <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%" }}>
-                <Box sx={{ display: "flex", alignItems: "center", gap: 1, color: "primary.main" }}>
+              <Box
+                sx={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 0.75,
+                  width: "100%",
+                  minWidth: 0,
+                }}
+              >
+                <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, color: "primary.main", minWidth: 0 }}>
                   {item.icon}
                   <Typography variant="caption" sx={{ fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", color: "text.secondary" }}>
                     {item.category}
@@ -177,17 +188,24 @@ export default function ChatEmptyState({ onSelectPrompt, onTriggerMention }: Cha
                       borderRadius: 1,
                       color: "text.secondary",
                       borderColor: "divider",
+                      maxWidth: "100%",
                     }}
                   />
                 )}
               </Box>
 
-              <Box>
-                <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 0.5, color: "text.primary" }}>
+              <Box sx={{ minWidth: 0, width: "100%" }}>
+                <Typography
+                  variant="subtitle2"
+                  sx={{ fontWeight: 700, mb: 0.5, color: "text.primary", overflowWrap: "anywhere" }}
+                >
                   {item.title}
                 </Typography>
-                <Typography variant="caption" sx={{ color: "text.secondary", lineHeight: 1.45, display: "block" }}>
-                  "{item.prompt}"
+                <Typography
+                  variant="caption"
+                  sx={{ color: "text.secondary", lineHeight: 1.45, display: "block", overflowWrap: "anywhere" }}
+                >
+                  &ldquo;{item.prompt}&rdquo;
                 </Typography>
               </Box>
             </Paper>

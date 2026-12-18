@@ -148,8 +148,9 @@ export default function DocumentPreviewModal({
       {/* 1. Top Enterprise Control Bar */}
       <Box
         sx={{
-          height: 56,
-          px: 2,
+          minHeight: 56,
+          px: { xs: 1, sm: 2 },
+          py: 0.75,
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
@@ -157,13 +158,18 @@ export default function DocumentPreviewModal({
           borderBottom: "1px solid rgba(255, 255, 255, 0.1)",
           flexShrink: 0,
           zIndex: 1200,
-          gap: 1.5,
+          gap: { xs: 0.75, sm: 1.5 },
         }}
       >
         {/* Left: Close/Back, Format Icon, Title, Clearance */}
-        <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", minWidth: 0, flex: 1 }}>
+        <Stack direction="row" spacing={{ xs: 1, sm: 1.5 }} sx={{ alignItems: "center", minWidth: 0, flex: 1 }}>
           <Tooltip title="Close Viewer (Esc)">
-            <IconButton onClick={onClose} size="small" sx={{ color: "#94A3B8", "&:hover": { color: "#FFFFFF" } }}>
+            <IconButton
+              onClick={onClose}
+              size="small"
+              aria-label="Close document preview"
+              sx={{ color: "#94A3B8", "&:hover": { color: "#FFFFFF" } }}
+            >
               <ArrowBackRoundedIcon />
             </IconButton>
           </Tooltip>
@@ -181,18 +187,37 @@ export default function DocumentPreviewModal({
             <Typography
               variant="caption"
               noWrap
-              sx={{ color: "#94A3B8", fontSize: "0.72rem", display: "flex", alignItems: "center", gap: 0.75 }}
+              sx={{
+                color: "#94A3B8",
+                fontSize: "0.72rem",
+                display: "block",
+                minWidth: 0,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
             >
               {displayOrderNo && (
                 <>
                   <span style={{ fontWeight: 700, color: "#E2E8F0" }}>{displayOrderNo}</span>
-                  <span>•</span>
+                  <span> • </span>
+                </>
+              )}
+              {document.fileName && (
+                <>
+                  <span style={{ color: "#CBD5E1" }}>{document.fileName}</span>
+                  <span> • </span>
+                </>
+              )}
+              {document.version && (
+                <>
+                  <span>{document.version}</span>
+                  <span> • </span>
                 </>
               )}
               {document.shelfLocation && (
                 <>
                   <span>{document.shelfLocation}</span>
-                  <span>•</span>
+                  <span> • </span>
                 </>
               )}
               <span>Series {document.seriesYear || "—"}</span>
@@ -383,21 +408,44 @@ export default function DocumentPreviewModal({
           )}
 
           <Tooltip title="Download Official Archival Copy">
-            <IconButton onClick={handleDownload} size="small" sx={{ color: "#94A3B8", "&:hover": { color: "#FFFFFF" } }}>
+            <IconButton
+              onClick={handleDownload}
+              size="small"
+              aria-label="Download official archival copy"
+              sx={{ color: "#94A3B8", "&:hover": { color: "#FFFFFF" } }}
+            >
               <DownloadRoundedIcon fontSize="small" />
             </IconButton>
           </Tooltip>
 
           {inlinePreviewable && (
             <Tooltip title="Print Document">
-              <IconButton onClick={handlePrint} size="small" sx={{ color: "#94A3B8", "&:hover": { color: "#FFFFFF" } }}>
+              <IconButton
+                onClick={handlePrint}
+                size="small"
+                aria-label="Print document"
+                sx={{
+                  display: { xs: "none", sm: "inline-flex" },
+                  color: "#94A3B8",
+                  "&:hover": { color: "#FFFFFF" },
+                }}
+              >
                 <PrintRoundedIcon fontSize="small" />
               </IconButton>
             </Tooltip>
           )}
 
           <Tooltip title="Close (Esc)">
-            <IconButton onClick={onClose} size="small" sx={{ color: "#94A3B8", "&:hover": { color: "#FFFFFF" } }}>
+            <IconButton
+              onClick={onClose}
+              size="small"
+              aria-label="Close document preview"
+              sx={{
+                display: { xs: "none", sm: "inline-flex" },
+                color: "#94A3B8",
+                "&:hover": { color: "#FFFFFF" },
+              }}
+            >
               <CloseRoundedIcon />
             </IconButton>
           </Tooltip>

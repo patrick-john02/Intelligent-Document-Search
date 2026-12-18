@@ -2,99 +2,104 @@
 
 import React from "react";
 import Box from "@mui/material/Box";
-import Paper from "@mui/material/Paper";
+import CircularProgress from "@mui/material/CircularProgress";
 import Typography from "@mui/material/Typography";
-import LinearProgress from "@mui/material/LinearProgress";
-import Stack from "@mui/material/Stack";
 import AutoAwesomeRoundedIcon from "@mui/icons-material/AutoAwesomeRounded";
 import { alpha, keyframes } from "@mui/material/styles";
 
-const pulseAnimation = keyframes`
-  0% {
-    transform: scale(0.95);
-    opacity: 0.7;
+const gentlePulse = keyframes`
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(0.96);
   }
   50% {
-    transform: scale(1.08);
     opacity: 1;
-  }
-  100% {
-    transform: scale(0.95);
-    opacity: 0.7;
+    transform: scale(1.04);
   }
 `;
 
 interface ChatThinkingIndicatorProps {
   label?: string;
-  onStop?: () => void;
 }
 
-export default function ChatThinkingIndicator({
-  label = "Searching archives & synthesizing verified response...",
-}: ChatThinkingIndicatorProps) {
-  return (
-    <Paper
-      variant="outlined"
-      sx={(theme) => ({
-        p: 2,
-        borderRadius: 1.5,
-        bgcolor: "background.paper",
-        borderColor: "divider",
-        width: "100%",
-        display: "flex",
-        flexDirection: "column",
-        gap: 1.5,
-      })}
-    >
-      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <Stack direction="row" spacing={1.25} sx={{ alignItems: "center" }}>
-          <Box
-            sx={(theme) => ({
-              width: 28,
-              height: 28,
-              borderRadius: "50%",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              bgcolor: alpha(theme.palette.primary.main, 0.12),
-              color: "primary.main",
-              animation: `${pulseAnimation} 1.8s infinite ease-in-out`,
-            })}
-          >
-            <AutoAwesomeRoundedIcon sx={{ fontSize: 16 }} />
-          </Box>
-          <Box>
-            <Typography
-              variant="caption"
-              sx={{
-                fontWeight: 700,
-                textTransform: "uppercase",
-                letterSpacing: "0.05em",
-                color: "primary.main",
-                display: "block",
-              }}
-            >
-              Document Intelligence Engine
-            </Typography>
-            <Typography variant="body2" sx={{ color: "text.secondary", fontSize: "0.85rem", fontWeight: 500 }}>
-              {label}
-            </Typography>
-          </Box>
-        </Stack>
-      </Box>
+export default function ChatThinkingIndicator({ label }: ChatThinkingIndicatorProps) {
+  const isToolStatus = Boolean(label?.trim());
 
-      {/* Subtle Progress Bar */}
-      <LinearProgress
+  return (
+    <Box
+      role="status"
+      aria-live="polite"
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        flexWrap: "wrap",
+        gap: 1,
+        px: { xs: 0.5, sm: 1 },
+        py: 0.75,
+        minWidth: 0,
+      }}
+    >
+      <Box
         sx={(theme) => ({
-          height: 3,
-          borderRadius: 1.5,
+          width: 24,
+          height: 24,
+          borderRadius: 1,
+          flexShrink: 0,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
           bgcolor: alpha(theme.palette.primary.main, 0.08),
-          "& .MuiLinearProgress-bar": {
-            bgcolor: "primary.main",
-            borderRadius: 1.5,
+          color: "primary.main",
+          animation: `${gentlePulse} 1.8s infinite ease-in-out`,
+          "@media (prefers-reduced-motion: reduce)": {
+            animation: "none",
           },
         })}
-      />
-    </Paper>
+      >
+        <AutoAwesomeRoundedIcon sx={{ fontSize: 15 }} />
+      </Box>
+
+      {isToolStatus ? (
+        <Box
+          sx={(theme) => ({
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 0.85,
+            px: 1.25,
+            py: 0.4,
+            borderRadius: 999,
+            bgcolor: alpha(theme.palette.primary.main, 0.05),
+            border: "1px solid",
+            borderColor: "divider",
+            maxWidth: "100%",
+            minWidth: 0,
+          })}
+        >
+          <CircularProgress size={12} thickness={5} sx={{ flexShrink: 0, color: "primary.main" }} />
+          <Typography
+            variant="body2"
+            sx={{
+              color: "text.secondary",
+              fontSize: "0.82rem",
+              fontWeight: 500,
+              overflowWrap: "anywhere",
+            }}
+          >
+            {label}
+          </Typography>
+        </Box>
+      ) : (
+        <Typography
+          variant="body2"
+          sx={{
+            color: "text.secondary",
+            fontSize: "0.84rem",
+            fontWeight: 500,
+          }}
+        >
+          Thinking…
+        </Typography>
+      )}
+    </Box>
   );
 }

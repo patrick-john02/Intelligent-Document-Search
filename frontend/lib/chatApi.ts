@@ -1,5 +1,13 @@
 import { api } from "./api";
 
+export interface ChatCitation {
+  id: number;
+  document_id: number;
+  version_id: number;
+  title: string;
+  page_number: number | null;
+}
+
 // A document the user can target with "@" in chat (from GET /chat/mentionable-documents)
 export interface MentionableDocument {
   id: number;            // document id -> sent as attachment_ids

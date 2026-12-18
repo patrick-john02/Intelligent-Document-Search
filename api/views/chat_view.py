@@ -1,6 +1,8 @@
 
 import asyncio
 import logging
+from collections import defaultdict
+from collections.abc import Sequence
 
 import anyio
 import json
@@ -18,7 +20,7 @@ from api.models.document import DocumentModel, DocumentVersion
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, FiniteFloat, ValidationError
 from fastapi import(
-    status, HTTPException, APIRouter, Depends, Query
+    status, HTTPException, APIRouter, Depends, Path, Query
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
@@ -29,7 +31,8 @@ from api.models.conversations import(
     GeneratedReports,
 )
 from api.schema.chat_schema import (
-    ConversationsResponse, ChatMessagesResponse,
+    ConversationsResponse, ChatMessagesResponse, ChatCitationResponse,
+    PaginatedChatMessagesResponse,
     ChatSchema, ConvSchema, MentionableDocumentOut, ChatRating,
     ReportResponseSchema, ReportCreateSchema,
 )
@@ -114,41 +117,106 @@ async def conversation_lists(
 
     query = select(Conversation).where(
         Conversation.user_id == current_user.id,
-    ).order_by(Conversation.created_at.desc())
+    ).order_by(Conversation.created_at.desc(), Conversation.id.desc())
 
     result = await db.execute(query)
     return result.scalars().all()
 
 
 
-@router.get("/{conversation_id}/chats-lists", status_code=status.HTTP_200_OK, response_model=list[ChatMessagesResponse])
-async def view_chats(
-    conversation_id: int, 
-    db:AsyncSession=Depends(get_db),
-    current_user:Users=Depends(get_current_active_user)
-
-):
-
-    conv_query = select(Conversation).where(
-        Conversation.id==conversation_id,
-        Conversation.user_id == current_user.id,
+async def _require_conversation_owner(
+    db: AsyncSession, conversation_id: int, user_id: int
+) -> None:
+    query = select(Conversation.id).where(
+        Conversation.id == conversation_id,
+        Conversation.user_id == user_id,
     )
-    conv_result = await db.execute(conv_query)
-    conversation = conv_result.scalar_one_or_none()
-    
-    if not conversation:
+    if await db.scalar(query) is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Conversation not found",
         )
-    
+
+
+async def _messages_with_citations(
+    db: AsyncSession,
+    messages: Sequence[ChatMessages],
+    allowed_levels: list[str],
+) -> list[ChatMessagesResponse]:
+    message_ids = [message.id for message in messages if message.sender_type == "assistant"]
+    citations: dict[int, list[ChatCitationResponse]] = defaultdict(list)
+    if message_ids:
+        query = (
+            select(
+                ChatMessageSources.message_id,
+                ChatMessageSources.id,
+                DocumentModel.id.label("document_id"),
+                DocumentVersion.id.label("version_id"),
+                DocumentModel.title,
+                ChatMessageSources.page_number,
+            )
+            .select_from(ChatMessageSources)
+            .join(DocumentVersion, DocumentVersion.id == ChatMessageSources.document_version_id)
+            .join(DocumentModel, DocumentModel.id == DocumentVersion.document_id)
+            .where(
+                ChatMessageSources.message_id.in_(message_ids),
+                DocumentModel.is_deleted.is_(False),
+                clearance_filter(allowed_levels),
+            )
+            .order_by(ChatMessageSources.id)
+        )
+        for row in (await db.execute(query)).mappings():
+            citations[row["message_id"]].append(ChatCitationResponse.model_validate(row))
+
+    responses = []
+    for message in messages:
+        response = ChatMessagesResponse.model_validate(message)
+        response.citations = citations.get(message.id, [])
+        responses.append(response)
+    return responses
+
+
+@router.get("/{conversation_id}/chats-lists", status_code=status.HTTP_200_OK, response_model=list[ChatMessagesResponse])
+async def view_chats(
+    conversation_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: Users = Depends(get_current_active_user),
+):
+    await _require_conversation_owner(db, conversation_id, current_user.id)
     query = (
         select(ChatMessages)
         .where(ChatMessages.conversation_id == conversation_id)
-        .order_by(ChatMessages.created_at.asc()) 
+        .order_by(ChatMessages.created_at.asc(), ChatMessages.id.asc())
     )
-    result =  await db.execute(query)
-    return result.scalars().all()
+    messages = (await db.scalars(query)).all()
+    return await _messages_with_citations(db, messages, get_user_clearance_levels(current_user))
+
+
+@router.get("/{conversation_id}/messages", response_model=PaginatedChatMessagesResponse)
+async def list_conversation_messages(
+    conversation_id: int = Path(ge=-2_147_483_648, le=2_147_483_647),
+    limit: int = Query(default=30, ge=1, le=100),
+    before_id: int | None = Query(default=None, gt=0, le=2_147_483_647),
+    db: AsyncSession = Depends(get_db),
+    current_user: Users = Depends(get_current_active_user),
+) -> PaginatedChatMessagesResponse:
+    """Get the latest messages, or an older page before the given message ID."""
+    await _require_conversation_owner(db, conversation_id, current_user.id)
+
+    query = select(ChatMessages).where(ChatMessages.conversation_id == conversation_id)
+    if before_id is not None:
+        query = query.where(ChatMessages.id < before_id)
+
+    # Fetch one extra row to detect an older page without a count query.
+    rows = (await db.scalars(query.order_by(ChatMessages.id.desc()).limit(limit + 1))).all()
+    has_more = len(rows) > limit
+    page = rows[:limit]
+    return PaginatedChatMessagesResponse(
+        items=await _messages_with_citations(db, page[::-1], get_user_clearance_levels(current_user)),
+        has_more=has_more,
+        next_cursor=page[-1].id if has_more else None,
+    )
+
 
 # ---------- Non-streaming (kept for tests / fallback) ----------
 # @router.post("/talk", status_code=status.HTTP_201_CREATED)
@@ -507,7 +575,7 @@ async def _save_assistant_message(
     *,
     citation_sources: list[dict],
     allowed_levels: list[str],
-) -> ChatMessages:
+) -> ChatMessagesResponse:
     msg = ChatMessages(
         conversation_id=conversation_id,
         sender_type="assistant",
@@ -517,12 +585,15 @@ async def _save_assistant_message(
         created_at=datetime.now(timezone.utc).replace(tzinfo=None),
     )
     db.add(msg)
+    await db.flush()
     if citation_sources:
-        await db.flush()
         await _add_message_citations(db, msg, citation_sources, allowed_levels)
+        await db.flush()
+        response, = await _messages_with_citations(db, [msg], allowed_levels)
+    else:
+        response = ChatMessagesResponse.model_validate(msg)
     await db.commit()
-    await db.refresh(msg)
-    return msg
+    return response
 
 
 
@@ -583,7 +654,7 @@ async def talk_to_ai(
         "message": "Chat Created Successfully",
         "conversation_id": conversation.id,
         "chat": ChatMessagesResponse.model_validate(user_message),
-        "assistant_message": ChatMessagesResponse.model_validate(assistant_message),
+        "assistant_message": assistant_message,
         "sources": sources,
         "tokens_used": tokens_used,
     }
@@ -691,7 +762,7 @@ async def talk_to_ai_stream(
         # only reached when the stream was NOT interrupted
         if assistant_message is not None:
             yield _sse("done", {
-                "assistant_message": ChatMessagesResponse.model_validate(assistant_message).model_dump(mode="json"),
+                "assistant_message": assistant_message.model_dump(mode="json"),
                 "content": ai_content,
                 "sources": sources,
                 "tokens_used": tokens_used,

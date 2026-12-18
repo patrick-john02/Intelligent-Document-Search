@@ -44,7 +44,13 @@ function fullName(u: ApiDocument["created_by"]): string {
 }
 
 export function apiDocumentToArchive(doc: ApiDocument): ArchiveDocument {
-  const version = pickCurrentVersion(doc);
+  return apiDocumentVersionToArchive(doc, pickCurrentVersion(doc));
+}
+
+export function apiDocumentVersionToArchive(
+  doc: ApiDocument,
+  version: ApiDocumentVersion | undefined,
+): ArchiveDocument {
   const ext = (version?.file_extension || version?.file_name.split(".").pop() || "").toLowerCase();
   const { cabinet, shelf, folder } = splitShelfLocation(doc.physical_shelf_location);
   const status = toUiStatus(version?.status);
