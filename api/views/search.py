@@ -1,27 +1,34 @@
+import logging
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from pydantic import ValidationError
 from sqlalchemy import (
-    String, and_, case, cast, delete, exists, false, func, literal,
+    ColumnElement, String, and_, case, cast, delete, exists, false, func, literal,
     or_, select, true, union_all, update,
 )
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql.selectable import CTE
+from sqlalchemy.sql.selectable import CTE, CompoundSelect, FromClause
 
 from api.models.document import (
     DocumentCategory,
     DocumentChunks,
+    DocumentExtractions,
     DocumentModel,
+    DocumentTag,
     DocumentTagAssignments,
     DocumentVersion,
 )
 from api.models.enums.docs import ClearanceLevel
-from api.models.saved_search import SavedSearch
+from api.models.saved_search import SAVED_SEARCH_NAME_CONSTRAINT, SavedSearch
 from api.models.users import Users
 from api.schema.search_schema import (
     FacetOption,
     FacetRequest,
     FacetResponse,
+    HighlightSpan,
     MatchesRequest,
     MatchesResponse,
     Passage,
@@ -32,46 +39,51 @@ from api.schema.search_schema import (
     SearchRequest,
     SearchResponse,
     SearchResult,
+    SearchTag,
 )
 from core.dependencies import get_db
 from core.security import get_current_active_user, get_user_permissions
-from tools.access.permissions import get_user_clearance_levels
+from tools.access.permissions import (
+    READ_ALL_DOCUMENTS,
+    READ_PUBLIC_DOCUMENTS,
+    has_permission,
+    visible_document_filters,
+)
 
 
 router = APIRouter(prefix="/search", tags=["Document Search"])
+logger = logging.getLogger(__name__)
+MAX_SAVED_SEARCHES = 100
+FACET_FIELDS = ("category_id", "clearance", "cabinet", "file_type", "status", "doc_type")
+_HIGHLIGHT_START = "\x02"
+_HIGHLIGHT_END = "\x03"
+_HEADLINE_OPTIONS = (
+    f"StartSel={_HIGHLIGHT_START}, StopSel={_HIGHLIGHT_END}, "
+    'MaxFragments=2, MaxWords=25, MinWords=10, ShortWord=2, FragmentDelimiter=" … "'
+)
+_OCR_UNCERTAINTY = re.compile(r"\[\?([^\]\r\n]*?)\??\]")
+_EXCERPT_EDGE_CHARS = " \t\r\n\v\f\u00a0·"
 Database = Annotated[AsyncSession, Depends(get_db)]
 ActiveUser = Annotated[Users, Depends(get_current_active_user)]
 ResourceId = Annotated[int, Path(gt=0)]
 
 
-def _source_visibility(user: Users):
-    """Require clearance and the grants used by both existing source routes."""
+def _source_visibility(user: Users) -> ColumnElement[bool]:
+    """Apply the shared clearance policy to every search surface."""
     permissions = get_user_permissions(user)
     owner = DocumentModel.created_by_id == user.id
     public = (
         DocumentModel.clearance_level == ClearanceLevel.PUBLIC
-        if "document:read_public" in permissions
+        if has_permission(permissions, READ_PUBLIC_DOCUMENTS)
         else false()
     )
-    owner_or_public = or_(owner, public)
-    details = (
-        true() if permissions.intersection({"*", "documents.read_all"})
-        else owner_or_public
-    )
-    download = (
-        true() if permissions.intersection({"*", "documents:read_all"})
-        else owner_or_public
-    )
-
-    return and_(
-        DocumentModel.is_deleted.is_(False),
-        DocumentModel.clearance_level.in_(get_user_clearance_levels(user)),
-        details,
-        download,
-    )
+    grant = true() if has_permission(permissions, READ_ALL_DOCUMENTS) else or_(owner, public)
+    return and_(*visible_document_filters(user), grant)
 
 
-def _eligible_documents(user: Users, filters: SearchFilters) -> CTE:
+def _eligible_documents(
+    user: Users, filters: SearchFilters, *, filter_facets: bool = False
+) -> CTE:
     extension = func.ltrim(func.lower(DocumentVersion.file_extension), ".")
     file_type = case(
         (extension == "pdf", "pdf"),
@@ -98,6 +110,7 @@ def _eligible_documents(user: Users, filters: SearchFilters) -> CTE:
             DocumentModel.title,
             DocumentModel.department_order.label("order_no"),
             DocumentModel.series_years.label("series_date"),
+            DocumentModel.created_at,
             DocumentCategory.id.label("category_id"),
             DocumentCategory.name.label("category"),
             DocumentModel.clearance_level.label("clearance"),
@@ -108,6 +121,7 @@ def _eligible_documents(user: Users, filters: SearchFilters) -> CTE:
             DocumentVersion.file_size,
             file_type.label("file_type"),
             processing_status.label("status"),
+            DocumentVersion.status.label("ingestion_stage"),
             DocumentVersion.doc_type,
         )
         .join(
@@ -129,11 +143,8 @@ def _eligible_documents(user: Users, filters: SearchFilters) -> CTE:
     )
 
     query = select(sources)
-    for field in ("category_id", "clearance", "cabinet", "file_type", "status", "doc_type"):
-        value = getattr(filters, field)
-        if value is not None:
-            query = query.where(sources.c[field] == value)
-
+    if filter_facets:
+        query = query.where(*_facet_conditions(sources, filters).values())
     if filters.from_date is not None:
         query = query.where(sources.c.series_date >= filters.from_date)
     if filters.to_date is not None:
@@ -210,17 +221,28 @@ def _ranked_documents(request: FacetRequest, eligible: CTE) -> CTE:
     )
 
 
-async def _facets(db: AsyncSession, ranked: CTE) -> FacetResponse:
-    fields = {
-        "category_id": (ranked.c.category_id, ranked.c.category),
-        "clearance": (ranked.c.clearance, ranked.c.clearance),
-        "cabinet": (ranked.c.cabinet, ranked.c.cabinet),
-        "file_type": (ranked.c.file_type, ranked.c.file_type),
-        "status": (ranked.c.status, ranked.c.status),
-        "doc_type": (ranked.c.doc_type, ranked.c.doc_type),
+def _facet_conditions(source: FromClause, filters: SearchFilters) -> dict[str, ColumnElement[bool]]:
+    return {
+        field: source.c[field] == getattr(filters, field)
+        for field in FACET_FIELDS
+        if getattr(filters, field) is not None
     }
-    statements = []
-    for field, (value, label) in fields.items():
+
+
+def _facet_statement(ranked: CTE, conditions: dict[str, ColumnElement[bool]]) -> CompoundSelect:
+    statements = [
+        select(
+            literal("total").label("field"),
+            literal(None, String).label("value"),
+            literal(None, String).label("label"),
+            func.count().label("count"),
+        )
+        .select_from(ranked)
+        .where(*conditions.values())
+    ]
+    for field in FACET_FIELDS:
+        value = ranked.c[field]
+        label = ranked.c.category if field == "category_id" else value
         statements.append(
             select(
                 literal(field).label("field"),
@@ -228,23 +250,77 @@ async def _facets(db: AsyncSession, ranked: CTE) -> FacetResponse:
                 cast(label, String).label("label"),
                 func.count().label("count"),
             )
-            .where(value.is_not(None), cast(value, String) != "")
+            .where(
+                value.is_not(None),
+                cast(value, String) != "",
+                *(condition for name, condition in conditions.items() if name != field),
+            )
             .group_by(value, label)
         )
 
-    buckets = {field: [] for field in fields}
+    return union_all(*statements).order_by("field", "label", "value")
+
+
+async def _facets(db: AsyncSession, request: FacetRequest, user: Users) -> FacetResponse:
+    ranked = _ranked_documents(request, _eligible_documents(user, request.filters))
+    conditions = _facet_conditions(ranked, request.filters)
+    buckets: dict[str, list[FacetOption]] = {field: [] for field in FACET_FIELDS}
     total = 0
-    rows = (await db.execute(
-        union_all(*statements).order_by("field", "label", "value")
-    )).mappings()
+    rows = (await db.execute(_facet_statement(ranked, conditions))).mappings()
     for row in rows:
-        buckets[row["field"]].append(
-            FacetOption(value=row["value"], label=row["label"], count=row["count"])
-        )
-        # Every eligible result has exactly one file type, including "other".
-        if row["field"] == "file_type":
-            total += row["count"]
+        if row["field"] == "total":
+            total = row["count"]
+        else:
+            buckets[row["field"]].append(FacetOption.model_validate(row))
     return FacetResponse(total=total, facets=buckets)
+
+
+def _parse_highlighted_excerpt(raw_headline: str) -> tuple[str, list[HighlightSpan]]:
+    """Clean headline text and locate highlights in the cleaned UTF-16 string."""
+    cleaned = _OCR_UNCERTAINTY.sub(r"\1", raw_headline)
+    cleaned = re.sub(r":\s*\|\s*", ": ", cleaned)
+    cleaned = re.sub(r"\s*\|\s*", " · ", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+
+    characters: list[str] = []
+    spans: list[tuple[int, int]] = []
+    offset = 0
+    start: int | None = None
+    for character in cleaned:
+        if character == _HIGHLIGHT_START:
+            start = offset
+        elif character == _HIGHLIGHT_END:
+            if start is not None and start < offset:
+                spans.append((start, offset))
+            start = None
+        else:
+            characters.append(character)
+            offset += 2 if ord(character) > 0xFFFF else 1
+
+    text = "".join(characters)
+    left_trimmed = text.lstrip(_EXCERPT_EDGE_CHARS)
+    excerpt = left_trimmed.rstrip(_EXCERPT_EDGE_CHARS)
+    # Every character stripped at either end is one UTF-16 code unit.
+    left = len(text) - len(left_trimmed)
+    right = offset - (len(left_trimmed) - len(excerpt))
+    highlights = [
+        HighlightSpan(start=max(start, left) - left, end=min(end, right) - left)
+        for start, end in spans
+        if max(start, left) < min(end, right)
+    ]
+    return excerpt, highlights
+
+
+def _passage_page_number(page_number: int | None, metadata: str | None) -> int | None:
+    if page_number is not None or not metadata:
+        return page_number
+    # Match the range of the integer column and avoid casting arbitrary JSON text.
+    digits = metadata.lstrip("0")
+    if 1 <= len(digits) <= 10 and digits.isascii() and digits.isdecimal():
+        number = int(digits)
+        if number <= 2_147_483_647:
+            return number
+    return None
 
 
 async def _passages(
@@ -264,6 +340,8 @@ async def _passages(
         select(
             DocumentChunks.document_version_id.label("version_id"),
             DocumentChunks.id.label("chunk_id"),
+            DocumentChunks.page_number,
+            DocumentChunks.chunk_metadata["page_number"].as_string().label("meta_page_number"),
             DocumentChunks.chunk_metadata["section_title"].as_string().label("section_title"),
             DocumentChunks.content,
             func.row_number().over(
@@ -281,16 +359,18 @@ async def _passages(
     )
     headline = func.ts_headline(
         "english",
-        passages.c.content,
+        func.translate(passages.c.content, _HIGHLIGHT_START + _HIGHLIGHT_END, "  "),
         terms,
-        "StartSel=[[, StopSel=]], MaxWords=40, MinWords=15, MaxFragments=1",
+        _HEADLINE_OPTIONS,
     )
     statement = (
         select(
             passages.c.version_id,
             passages.c.chunk_id,
+            passages.c.page_number,
+            passages.c.meta_page_number,
             passages.c.section_title,
-            func.replace(func.replace(headline, "[[", ""), "]]", "").label("excerpt"),
+            headline.label("headline"),
         )
         .where(passages.c.position > offset, passages.c.position <= offset + limit)
         .order_by(passages.c.version_id, passages.c.position)
@@ -298,15 +378,65 @@ async def _passages(
 
     results: dict[int, list[Passage]] = {}
     for row in (await db.execute(statement)).mappings():
-        results.setdefault(row["version_id"], []).append(Passage.model_validate(row))
+        excerpt, highlights = _parse_highlighted_excerpt(row["headline"])
+        passage = Passage(
+            chunk_id=row["chunk_id"],
+            section_title=row["section_title"],
+            page_number=_passage_page_number(row["page_number"], row["meta_page_number"]),
+            excerpt=excerpt,
+            highlights=highlights,
+        )
+        results.setdefault(row["version_id"], []).append(passage)
     return results
+
+
+async def _tags(db: AsyncSession, document_ids: list[int]) -> dict[int, list[SearchTag]]:
+    if not document_ids:
+        return {}
+    statement = (
+        select(
+            DocumentTagAssignments.document_id,
+            DocumentTag.id,
+            DocumentTag.name,
+            DocumentTag.color_code,
+            DocumentTagAssignments.confidence_score.label("confidence"),
+        )
+        .join(DocumentTag, DocumentTag.id == DocumentTagAssignments.document_tag_id)
+        .where(DocumentTagAssignments.document_id.in_(document_ids))
+        .order_by(
+            DocumentTagAssignments.document_id,
+            DocumentTagAssignments.confidence_score.desc(),
+            DocumentTag.id,
+        )
+    )
+    results: dict[int, list[SearchTag]] = {}
+    for row in (await db.execute(statement)).mappings():
+        results.setdefault(row["document_id"], []).append(SearchTag.model_validate(row))
+    return results
+
+
+async def _extractions(
+    db: AsyncSession, version_ids: list[int]
+) -> dict[int, tuple[bool, float | None]]:
+    if not version_ids:
+        return {}
+    statement = select(
+        DocumentExtractions.document_version_id,
+        DocumentExtractions.is_scanned,
+        DocumentExtractions.ocr_score,
+    ).where(DocumentExtractions.document_version_id.in_(version_ids))
+    return {
+        version_id: (is_scanned, ocr_score)
+        for version_id, is_scanned, ocr_score in await db.execute(statement)
+    }
 
 
 @router.post("/documents", response_model=SearchResponse)
 async def search_documents(
     request: SearchRequest, db: Database, user: ActiveUser
 ) -> SearchResponse:
-    eligible = _eligible_documents(user, request.filters)
+    # The page can rank fewer rows because it applies every facet filter.
+    eligible = _eligible_documents(user, request.filters, filter_facets=True)
     ranked = _ranked_documents(request, eligible)
     ordering = {
         "relevance": (ranked.c.score.desc(), ranked.c.series_date.desc()),
@@ -331,18 +461,28 @@ async def search_documents(
         offset=0,
         limit=3,
     )
-    facets = await _facets(db, ranked)
+    tags = await _tags(db, [row["document_id"] for row in page_rows])
+    extractions = await _extractions(db, [row["version_id"] for row in page_rows])
+    facets = await _facets(db, request, user)
     next_offset = request.offset + request.page_size
     has_more = len(rows) > request.page_size and next_offset <= 10_000
 
-    return SearchResponse(
-        results=[
+    results = []
+    for row in page_rows:
+        version_id = row["version_id"]
+        is_scanned, ocr_score = extractions.get(version_id, (False, None))
+        results.append(
             SearchResult.model_validate({
                 **row,
-                "matches": passages.get(row["version_id"], []),
+                "matches": passages.get(version_id, []),
+                "tags": tags.get(row["document_id"], []),
+                "is_scanned": is_scanned,
+                "ocr_score": ocr_score,
             })
-            for row in page_rows
-        ],
+        )
+
+    return SearchResponse(
+        results=results,
         total=facets.total,
         facets=facets.facets,
         next_offset=next_offset if has_more else None,
@@ -354,8 +494,7 @@ async def search_documents(
 async def search_facets(
     request: FacetRequest, db: Database, user: ActiveUser
 ) -> FacetResponse:
-    eligible = _eligible_documents(user, request.filters)
-    return await _facets(db, _ranked_documents(request, eligible))
+    return await _facets(db, request, user)
 
 
 @router.post("/documents/{document_id}/matches", response_model=MatchesResponse)
@@ -399,19 +538,50 @@ async def list_saved_searches(
         .offset(offset)
         .limit(limit)
     )
-    return [SavedSearchResponse.model_validate(row) for row in await db.scalars(statement)]
+    searches = []
+    for row in await db.scalars(statement):
+        try:
+            searches.append(SavedSearchResponse.model_validate(row))
+        except ValidationError:
+            logger.warning("Skipping invalid saved search", extra={"saved_search_id": row.id})
+    return searches
+
+
+async def _rollback_name_conflict(db: AsyncSession, error: IntegrityError) -> None:
+    await db.rollback()
+    # asyncpg exposes the PostgreSQL diagnostic on the wrapped driver error.
+    driver_error = error.orig.__cause__
+    constraint = getattr(driver_error, "constraint_name", None)
+    if constraint == SAVED_SEARCH_NAME_CONSTRAINT:
+        raise HTTPException(
+            status_code=409, detail="A saved search with this name already exists"
+        ) from error
 
 
 @router.post("/saved", response_model=SavedSearchResponse, status_code=201)
 async def create_saved_search(
     request: SavedSearchCreate, db: Database, user: ActiveUser
 ) -> SavedSearchResponse:
-    record = SavedSearch(user_id=user.id, **request.model_dump(mode="json"))
+    user_id = user.id
+    # Serialize creates for this owner so concurrent requests cannot exceed the cap.
+    await db.scalar(select(Users.id).where(Users.id == user_id).with_for_update(key_share=True))
+    count = (await db.execute(
+        select(func.count()).select_from(SavedSearch).where(SavedSearch.user_id == user_id)
+    )).scalar_one()
+    if count >= MAX_SAVED_SEARCHES:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Saved search limit reached")
+
+    record = SavedSearch(user_id=user_id, **request.model_dump(mode="json"))
     db.add(record)
-    await db.flush()
-    await db.refresh(record)
-    response = SavedSearchResponse.model_validate(record)
-    await db.commit()
+    try:
+        await db.flush()
+        await db.refresh(record)
+        response = SavedSearchResponse.model_validate(record)
+        await db.commit()
+    except IntegrityError as error:
+        await _rollback_name_conflict(db, error)
+        raise
     return response
 
 
@@ -425,12 +595,18 @@ async def update_saved_search(
         .values(**request.model_dump(mode="json", exclude_unset=True))
         .returning(SavedSearch)
     )
-    record = await db.scalar(statement)
-    if record is None:
-        raise HTTPException(status_code=404, detail="Saved search not found")
-
-    response = SavedSearchResponse.model_validate(record)
-    await db.commit()
+    try:
+        record = await db.scalar(statement)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Saved search not found")
+        response = SavedSearchResponse.model_validate(record)
+        await db.commit()
+    except IntegrityError as error:
+        await _rollback_name_conflict(db, error)
+        raise
+    except ValidationError as error:
+        await db.rollback()
+        raise HTTPException(status_code=422, detail="Replace invalid saved search criteria") from error
     return response
 
 

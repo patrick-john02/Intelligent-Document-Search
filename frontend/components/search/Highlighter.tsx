@@ -8,35 +8,46 @@ interface HighlighterProps {
   query?: string;
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export default function Highlighter({ text, query }: HighlighterProps) {
   if (!text) return null;
   if (!query || !query.trim()) {
     return <>{text}</>;
   }
 
-  // Extract individual search words (strip phrase quotes, minimum 2 chars)
-  const words = query
-    .replace(/"/g, " ")
-    .trim()
-    .split(/\s+/)
-    .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .filter((w) => w.length > 1);
+  // Extract unique terms (strip phrase quotes, minimum 2 raw chars, longest first)
+  const rawWords = Array.from(
+    new Set(
+      query
+        .replace(/"/g, " ")
+        .trim()
+        .split(/\s+/)
+        .filter((w) => w.length > 1)
+    )
+  ).sort((a, b) => b.length - a.length);
 
-  if (words.length === 0) {
+  if (rawWords.length === 0) {
     return <>{text}</>;
   }
 
-  const regex = new RegExp(`(${words.join("|")})`, "gi");
+  // Apply word boundaries on word-character edges to avoid false mid-word highlights
+  const patterns = rawWords.map((word) => {
+    const escaped = escapeRegExp(word);
+    const startBoundary = /^\w/.test(word) ? "\\b" : "";
+    const endBoundary = /\w$/.test(word) ? "\\b" : "";
+    return `${startBoundary}${escaped}${endBoundary}`;
+  });
+
+  const regex = new RegExp(`(${patterns.join("|")})`, "gi");
   const parts = text.split(regex);
 
   return (
     <>
       {parts.map((part, index) => {
-        const isMatch = regex.test(part);
-        // Reset regex state after test
-        regex.lastIndex = 0;
-
-        if (isMatch) {
+        if (index % 2 === 1) {
           return (
             <Box
               component="mark"

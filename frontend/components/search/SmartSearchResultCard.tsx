@@ -33,6 +33,7 @@ import Highlighter from "./Highlighter";
 import { SearchResultItem } from "./types";
 import { useBookmarks } from "@/context/BookmarkContext";
 import { DocumentClearance, NoticeSeverity } from "@/components/documents/types";
+import { formatSearchExcerpt } from "@/lib/searchApi";
 
 export interface SmartSearchResultCardProps {
   item: SearchResultItem;
@@ -51,6 +52,25 @@ const CLEARANCE_META: Record<
   Restricted: { color: "warning", icon: <GppMaybeRoundedIcon sx={{ fontSize: 14 }} /> },
   Confidential: { color: "error", icon: <LockPersonRoundedIcon sx={{ fontSize: 14 }} /> },
 };
+
+function getMatchChip(
+  item: SearchResultItem
+): { label: string; color: "success" | "primary" } | null {
+  if (item.matchType === "exact_reference") {
+    return { label: "Exact reference", color: "success" };
+  }
+  if (item.matchType === "metadata") {
+    return { label: "Title/metadata match", color: "primary" };
+  }
+  if (item.matchType === "keyword") {
+    const label =
+      item.matchCount > 0
+        ? `Content match · ${item.matchCount} ${item.matchCount === 1 ? "passage" : "passages"}`
+        : "Content match";
+    return { label, color: "primary" };
+  }
+  return null;
+}
 
 function renderFileTypeIcon(fileType: SearchResultItem["fileType"]) {
   if (fileType === "pdf") {
@@ -75,9 +95,7 @@ export default function SmartSearchResultCard({
   const { isBookmarked: checkIsBookmarked, toggleBookmark } = useBookmarks();
   const isBookmarked = checkIsBookmarked(item.id);
   const clearanceMeta = CLEARANCE_META[item.clearance] || CLEARANCE_META.Public;
-
-  const matchPercentage =
-    typeof item.relevanceScore === "number" ? Math.round(item.relevanceScore * 100) : null;
+  const matchChip = getMatchChip(item);
 
   const handleCopyCitation = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -128,7 +146,7 @@ export default function SmartSearchResultCard({
       }}
     >
       <CardContent sx={{ p: { xs: 2, sm: 2.5 }, "&:last-child": { pb: { xs: 2, sm: 2.5 } } }}>
-        {/* Header Row: Format + Category + Status/Clearance/Real Match */}
+        {/* Header Row: Format + Category + Status/Clearance/Match Type */}
         <Box
           sx={{
             display: "flex",
@@ -139,7 +157,7 @@ export default function SmartSearchResultCard({
             mb: 1,
           }}
         >
-          <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap", minWidth: 0 }}>
             <Chip
               size="small"
               variant="outlined"
@@ -155,7 +173,12 @@ export default function SmartSearchResultCard({
             />
             <Typography
               variant="caption"
-              sx={{ fontWeight: 600, color: "text.secondary", fontSize: "0.76rem" }}
+              sx={{
+                fontWeight: 600,
+                color: "text.secondary",
+                fontSize: "0.76rem",
+                overflowWrap: "anywhere",
+              }}
             >
               {item.category}
             </Typography>
@@ -193,11 +216,11 @@ export default function SmartSearchResultCard({
               sx={{ height: 22, fontSize: "0.7rem", fontWeight: 600, borderRadius: 1 }}
             />
 
-            {matchPercentage !== null && (
+            {matchChip && (
               <Chip
-                label={`${matchPercentage}% match`}
+                label={matchChip.label}
                 size="small"
-                color={matchPercentage >= 85 ? "success" : "primary"}
+                color={matchChip.color}
                 variant="outlined"
                 sx={{ height: 22, fontSize: "0.7rem", fontWeight: 700, borderRadius: 1 }}
               />
@@ -234,6 +257,7 @@ export default function SmartSearchResultCard({
                   fontSize: { xs: "0.98rem", sm: "1.06rem" },
                   color: "text.primary",
                   lineHeight: 1.38,
+                  overflowWrap: "anywhere",
                   wordBreak: "break-word",
                 }}
               >
@@ -249,6 +273,7 @@ export default function SmartSearchResultCard({
                 fontSize: { xs: "0.98rem", sm: "1.06rem" },
                 color: "text.primary",
                 lineHeight: 1.38,
+                overflowWrap: "anywhere",
                 wordBreak: "break-word",
               }}
             >
@@ -268,6 +293,7 @@ export default function SmartSearchResultCard({
             alignItems: "center",
             flexWrap: "wrap",
             gap: 0.75,
+            overflowWrap: "anywhere",
           }}
         >
           {item.orderNo && (
@@ -289,32 +315,53 @@ export default function SmartSearchResultCard({
           )}
           {item.shelfLocation && (
             <>
-              <Box component="span">
+              <Box component="span" sx={{ overflowWrap: "anywhere" }}>
                 <Highlighter text={item.shelfLocation} query={searchQuery} />
               </Box>
               <Box component="span" aria-hidden="true">•</Box>
             </>
           )}
-          <Box component="span">{item.fileName}</Box>
+          <Box component="span" sx={{ overflowWrap: "anywhere" }}>
+            {item.fileName}
+          </Box>
         </Typography>
 
         {/* Matched Passage (if returned by backend retrieval) or Processing Note */}
         {item.excerptSnippet ? (
           <Box
             sx={(theme) => ({
-              p: 1.5,
+              position: "relative",
+              overflow: "hidden",
+              pl: 2,
+              pr: 1.5,
+              py: 1.25,
               borderRadius: 1,
-              bgcolor: alpha(theme.palette.primary.main, 0.04),
-              borderLeft: "3px solid",
-              borderColor: "primary.main",
+              bgcolor: alpha(theme.palette.primary.main, 0.03),
+              border: "1px solid",
+              borderColor: "divider",
               mb: 1.75,
+              "&::before": {
+                content: '""',
+                position: "absolute",
+                top: 0,
+                bottom: 0,
+                left: 0,
+                width: 3,
+                bgcolor: "primary.main",
+              },
             })}
           >
             <Typography
               variant="body2"
-              sx={{ color: "text.primary", lineHeight: 1.6, fontSize: "0.85rem" }}
+              sx={{
+                color: "text.primary",
+                lineHeight: 1.6,
+                fontSize: "0.85rem",
+                overflowWrap: "anywhere",
+                wordBreak: "break-word",
+              }}
             >
-              &ldquo;<Highlighter text={item.excerptSnippet} query={searchQuery} />&rdquo;
+              <Highlighter text={formatSearchExcerpt(item.excerptSnippet)} query={searchQuery} />
             </Typography>
             {item.matchedPages && item.matchedPages.length > 0 && (
               <Typography
@@ -329,7 +376,13 @@ export default function SmartSearchResultCard({
         ) : item.summary ? (
           <Typography
             variant="body2"
-            sx={{ color: "text.secondary", lineHeight: 1.55, fontSize: "0.84rem", mb: 1.5 }}
+            sx={{
+              color: "text.secondary",
+              lineHeight: 1.55,
+              fontSize: "0.84rem",
+              mb: 1.5,
+              overflowWrap: "anywhere",
+            }}
           >
             {item.summary}
           </Typography>

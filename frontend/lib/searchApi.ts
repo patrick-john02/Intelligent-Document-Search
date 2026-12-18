@@ -1,75 +1,223 @@
-import { api } from "./api";
-import { ApiDocument, DocumentCategory, listCategories } from "./documentsApi";
-import { apiDocumentToArchive, pickCurrentVersion } from "@/components/documents/documentMapper";
-import { ArchiveDocument } from "@/components/documents/types";
+import { api, ApiError } from "./api";
+import { ClearanceLevelValue } from "./documentsApi";
 import {
-  SearchFileTypeFilter,
+  deriveIngestionSummary,
+  splitShelfLocation,
+  toUiClearance,
+} from "@/components/documents/documentMapper";
+import { ArchiveDocument } from "@/components/documents/types";
+import { formatFileSize } from "@/components/documents/useArchivingTask";
+import {
+  SearchMatchedPassage,
+  SearchMatchType,
   SearchProcessingStatus,
   SearchResultItem,
+  SearchStatusValue,
+  SortOption,
 } from "@/components/search/types";
 
+export type ApiSearchFileType = "pdf" | "docx" | "xlsx" | "other";
+
+export interface ApiSearchFilters {
+  category_id?: number | null;
+  clearance?: ClearanceLevelValue | null;
+  cabinet?: string | null;
+  file_type?: ApiSearchFileType | null;
+  status?: SearchStatusValue | null;
+  doc_type?: string | null;
+  tag_id?: number | null;
+  from_date?: string | null;
+  to_date?: string | null;
+}
+
+export interface ApiFacetRequest {
+  query: string;
+  filters: ApiSearchFilters;
+}
+
+export interface ApiSearchCriteria extends ApiFacetRequest {
+  mode: "keyword";
+  sort: SortOption;
+  schema_version: 1;
+}
+
+/** Lenient read shape returned inside saved searches (tolerates future schema versions). */
+export interface ApiSearchCriteriaRead {
+  query?: string;
+  filters?: ApiSearchFilters;
+  mode?: string;
+  sort?: string;
+  schema_version?: number;
+}
+
+export interface ApiSearchRequest extends ApiSearchCriteria {
+  page_size: number;
+  offset: number;
+}
+
+export interface ApiPassage {
+  chunk_id: number;
+  section_title: string | null;
+  page_number: number | null;
+  excerpt: string;
+}
+
+export interface ApiSearchTag {
+  id: number;
+  name: string;
+  color_code: string | null;
+  confidence: number;
+}
+
+export interface ApiSearchResult {
+  document_id: number;
+  version_id: number;
+  version_number: number;
+  title: string;
+  order_no: string | null;
+  series_date: string;
+  category_id: number;
+  category: string;
+  clearance: ClearanceLevelValue;
+  cabinet: string;
+  shelf_location: string | null;
+  file_name: string;
+  file_extension: string;
+  file_size: number;
+  file_type: ApiSearchFileType;
+  status: SearchStatusValue;
+  ingestion_stage: string;
+  created_at: string;
+  doc_type: string | null;
+  match_type: SearchMatchType;
+  match_count: number;
+  score: number;
+  matches: ApiPassage[];
+  tags: ApiSearchTag[];
+}
+
+export interface ApiFacetOption {
+  value: string;
+  label: string;
+  count: number;
+}
+
+export interface ApiFacetResponse {
+  total: number;
+  facets: Record<string, ApiFacetOption[]>;
+}
+
+export interface ApiSearchResponse extends ApiFacetResponse {
+  results: ApiSearchResult[];
+  next_offset: number | null;
+  has_more: boolean;
+  effective_mode: "keyword";
+}
+
+export interface ApiSavedSearch {
+  id: number;
+  name: string;
+  criteria: ApiSearchCriteriaRead;
+  created_at: string;
+}
+
+export interface ApiMatchesRequest {
+  query: string;
+  version_id: number;
+  page_size?: number;
+  offset?: number;
+}
+
+export interface ApiMatchesResponse {
+  matches: ApiPassage[];
+  next_offset: number | null;
+  has_more: boolean;
+}
+
 /**
- * Optional fields reserved for when GET /api/documents/search is upgraded to
- * return hybrid semantic retrieval metadata alongside DocumentSchema fields.
+ * Normalizes raw OCR/layout artifacts in search excerpts for display only
+ * (strips low-confidence `[?...]` wrappers and softens `|` column separators).
  */
-export interface ApiSearchDocument extends ApiDocument {
-  relevance_score?: number | null;
-  matched_snippet?: string | null;
-  matched_pages?: number[] | null;
+export function formatSearchExcerpt(raw: string): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "";
+
+  return trimmed
+    .replace(/\[\?([^\]\n]+?)\??\]/g, "$1")
+    .replace(/:\s*\|\s*/g, ": ")
+    .replace(/\s*\|\s*/g, " · ")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/^[\s·|]+|[\s·|]+$/g, "")
+    .trim();
 }
 
-function toSearchFileType(ext: string): Exclude<SearchFileTypeFilter, "All"> {
-  const normalized = ext.toLowerCase().replace(/^\./, "");
-  if (normalized === "pdf") return "pdf";
-  if (normalized === "docx" || normalized === "doc") return "docx";
-  if (normalized === "xlsx" || normalized === "xls" || normalized === "csv") return "xlsx";
-  return "other";
+export function apiPassageToMatchedPassage(passage: ApiPassage): SearchMatchedPassage {
+  return {
+    chunkId: passage.chunk_id,
+    sectionTitle: passage.section_title?.trim() || undefined,
+    pageNumber: typeof passage.page_number === "number" ? passage.page_number : undefined,
+    excerpt: (passage.excerpt ?? "").trim(),
+  };
 }
 
-function toProcessingStatus(archiveStatus: ArchiveDocument["status"]): SearchProcessingStatus {
-  if (archiveStatus === "Indexed" || archiveStatus === "Archived") return "Indexed";
-  if (archiveStatus === "Failed") return "Failed";
+function toProcessingStatus(status: SearchStatusValue): SearchProcessingStatus {
+  if (status === "indexed") return "Indexed";
+  if (status === "failed") return "Failed";
   return "Processing";
 }
 
-export function apiSearchDocumentToResult(doc: ApiSearchDocument): SearchResultItem {
-  const archive = apiDocumentToArchive(doc);
-  const version = pickCurrentVersion(doc);
-  const ext = (archive.fileExtension || version?.file_extension || "").toLowerCase();
+export function apiSearchResultToItem(r: ApiSearchResult): SearchResultItem {
+  const split = splitShelfLocation(r.shelf_location);
+  const processingStatus = toProcessingStatus(r.status);
+  const ingestionStage = r.ingestion_stage ?? r.status;
+  const passages = Array.isArray(r.matches) ? r.matches : [];
+  const mappedMatches = passages
+    .map(apiPassageToMatchedPassage)
+    .filter((passage) => Boolean(passage.excerpt));
+  const matchedPagesSet = new Set<number>();
+  for (const passage of mappedMatches) {
+    if (typeof passage.pageNumber === "number") {
+      matchedPagesSet.add(passage.pageNumber);
+    }
+  }
+  const matchedPages = Array.from(matchedPagesSet).sort((a, b) => a - b);
 
   return {
-    id: doc.id,
-    title: archive.title,
-    orderNo: archive.orderNo,
-    seriesDate: doc.series_years || "",
-    seriesYear: archive.seriesYear,
-    category: archive.category,
-    clearance: archive.clearance,
-    cabinet: archive.cabinet,
-    shelf: archive.shelf,
-    folder: archive.folder,
-    shelfLocation: archive.shelfLocation,
-    fileName: archive.fileName || version?.file_name || `document-${doc.id}`,
-    fileExtension: ext,
-    fileType: toSearchFileType(ext),
-    fileSize: archive.fileSize,
-    version: archive.version,
-    currentVersionId: archive.currentVersionId,
-    ingestedDate: archive.ingestedDate,
-    processingStatus: toProcessingStatus(archive.status),
-    ingestionStage: archive.ingestionStatus,
-    relevanceScore:
-      typeof doc.relevance_score === "number" ? doc.relevance_score : undefined,
-    excerptSnippet: doc.matched_snippet?.trim() || "",
-    matchedPages: Array.isArray(doc.matched_pages) ? doc.matched_pages : undefined,
-    summary: archive.summary || undefined,
-    pageCount: archive.pageCount || undefined,
-    tags: doc.document_tag_assignments.map((assignment) => ({
-      name: assignment.document_tag.name,
-      score: assignment.confidence_score,
-      colorCode: assignment.document_tag.color_code,
+    id: r.document_id,
+    title: r.title || r.file_name || `Document #${r.document_id}`,
+    orderNo: r.order_no || "",
+    seriesDate: r.series_date || "",
+    seriesYear: Number((r.series_date || "").slice(0, 4)) || "",
+    category: r.category || "Uncategorized",
+    clearance: toUiClearance(r.clearance),
+    rawClearance: r.clearance,
+    cabinet: r.cabinet || split.cabinet,
+    shelf: split.shelf,
+    folder: split.folder,
+    shelfLocation: r.shelf_location || "",
+    fileName: r.file_name || `document-${r.document_id}`,
+    fileExtension: (r.file_extension || "").toLowerCase(),
+    fileType: r.file_type,
+    fileSize: formatFileSize(r.file_size ?? 0),
+    version: `v${r.version_number ?? 1}.0`,
+    currentVersionId: r.version_id,
+    // Backend stores naive timestamps; slice date portion without UTC conversion.
+    ingestedDate: (r.created_at || "").split("T")[0],
+    processingStatus,
+    ingestionStage,
+    relevanceScore: typeof r.score === "number" ? r.score : 0,
+    matchType: r.match_type ?? "browse",
+    matchCount: typeof r.match_count === "number" ? r.match_count : 0,
+    excerptSnippet: mappedMatches[0]?.excerpt ?? "",
+    matches: mappedMatches,
+    matchedPages: matchedPages.length > 0 ? matchedPages : undefined,
+    summary: deriveIngestionSummary(processingStatus, ingestionStage) || undefined,
+    tags: (r.tags ?? []).map((t) => ({
+      name: t.name,
+      score: t.confidence,
+      colorCode: t.color_code ?? undefined,
     })),
-    uploadedBy: archive.uploadedBy,
+    uploadedBy: undefined,
   };
 }
 
@@ -80,7 +228,7 @@ export function searchResultToArchiveDocument(item: SearchResultItem): ArchiveDo
     orderNo: item.orderNo,
     seriesYear: item.seriesYear,
     category: item.category,
-    clearance: item.clearance,
+    clearance: toUiClearance(item.rawClearance),
     cabinet: item.cabinet,
     shelf: item.shelf,
     folder: item.folder,
@@ -102,28 +250,92 @@ export function searchResultToArchiveDocument(item: SearchResultItem): ArchiveDo
   };
 }
 
-/**
- * Backend search endpoint enforces `min_length=3` on `q`.
- * For queries of 3+ chars we send `q` to the backend; for empty or 1-2 char queries
- * we omit `q` so the backend returns the user's authorized documents without a 422.
- */
-export async function searchBackendDocuments(
-  query: string,
-  signal?: AbortSignal
-): Promise<{ items: SearchResultItem[]; usedServerQuery: boolean }> {
-  const trimmed = query.trim();
-  const useServerQuery = trimmed.length >= 3;
-  const endpoint = useServerQuery
-    ? `/documents/search?q=${encodeURIComponent(trimmed)}`
-    : "/documents/search";
-
-  const rows = await api.get<ApiSearchDocument[]>(endpoint, { signal });
-  return {
-    items: rows.map(apiSearchDocumentToResult),
-    usedServerQuery: useServerQuery,
-  };
+interface FastApiValidationIssue {
+  msg?: unknown;
 }
 
-export async function fetchSearchCategories(signal?: AbortSignal): Promise<DocumentCategory[]> {
-  return api.get<DocumentCategory[]>("/categories/list", { signal }).catch(() => listCategories());
+export function searchErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 401) {
+      return "Your session has expired. Please sign in again.";
+    }
+    if (err.status === 403) {
+      return "You do not have permission to search these records.";
+    }
+    if (err.status === 422) {
+      const detail = (err.data as { detail?: unknown } | null)?.detail;
+      if (Array.isArray(detail)) {
+        const messages = detail
+          .map((item) => {
+            if (typeof item === "string") return item;
+            const msg = (item as FastApiValidationIssue | null)?.msg;
+            return typeof msg === "string" ? msg.replace(/^Value error,\s*/i, "") : "";
+          })
+          .filter(Boolean);
+        if (messages.length > 0) {
+          return messages.join("; ");
+        }
+      } else if (typeof detail === "string" && detail.trim()) {
+        return detail;
+      }
+      return "Invalid search parameters. Adjust your search or filters and try again.";
+    }
+    if (err.status === 409) {
+      return typeof err.message === "string" && err.message.trim()
+        ? err.message
+        : "This request conflicts with an existing record.";
+    }
+    return typeof err.message === "string" && err.message.trim()
+      ? err.message
+      : `Search request failed (${err.status}).`;
+  }
+  return "Unable to reach the archive search service. Please check your connection and try again.";
+}
+
+export async function searchDocuments(
+  req: ApiSearchRequest,
+  signal?: AbortSignal
+): Promise<ApiSearchResponse> {
+  return api.post<ApiSearchResponse>("/search/documents", req, { signal });
+}
+
+export async function fetchSearchFacets(
+  req: ApiFacetRequest,
+  signal?: AbortSignal
+): Promise<ApiFacetResponse> {
+  return api.post<ApiFacetResponse>("/search/facets", req, { signal });
+}
+
+export async function fetchDocumentMatches(
+  documentId: number,
+  req: ApiMatchesRequest,
+  signal?: AbortSignal
+): Promise<ApiMatchesResponse> {
+  return api.post<ApiMatchesResponse>(`/search/documents/${documentId}/matches`, req, { signal });
+}
+
+export async function listSavedSearches(signal?: AbortSignal): Promise<ApiSavedSearch[]> {
+  return api.get<ApiSavedSearch[]>("/search/saved?limit=100&offset=0", { signal });
+}
+
+export async function createSavedSearch(payload: {
+  name: string;
+  criteria: ApiSearchCriteria;
+}): Promise<ApiSavedSearch> {
+  return api.post<ApiSavedSearch>("/search/saved", payload);
+}
+
+export async function renameSavedSearch(id: number, name: string): Promise<ApiSavedSearch> {
+  return api.patch<ApiSavedSearch>(`/search/saved/${id}`, { name });
+}
+
+export async function updateSavedSearchCriteria(
+  id: number,
+  criteria: ApiSearchCriteria
+): Promise<ApiSavedSearch> {
+  return api.patch<ApiSavedSearch>(`/search/saved/${id}`, { criteria });
+}
+
+export async function deleteSavedSearch(id: number): Promise<void> {
+  await api.delete<void>(`/search/saved/${id}`);
 }

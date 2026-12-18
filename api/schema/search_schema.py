@@ -1,7 +1,7 @@
 from datetime import datetime, date
 from typing import Literal, Annotated, Self
 from pydantic import (
-    BaseModel, ConfigDict, Field, StringConstraints, model_validator
+    BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 )
 from api.models.enums.docs import ClearanceLevel
 
@@ -19,6 +19,13 @@ Offset=Annotated[int, Field(ge=0, le=10_000)]
 FileType =Literal["pdf", "docx", "xlsx", "other"]
 ProcessingStatus = Literal["indexed", "processing", "failed"]
 SortMode = Literal["relevance", "newest" , "oldest", "title"]
+
+
+def _validate_query_length(query: str) -> str:
+    if query and len(query.replace('"', "").strip()) < 2:
+        raise ValueError("Search query must be at least 2 characters")
+    return query
+
 
 class SearchFilters(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -46,10 +53,31 @@ class FacetRequest(BaseModel):
     query: QueryText = ""
     filters: SearchFilters = Field(default_factory=SearchFilters)
 
+    @field_validator("query")
+    @classmethod
+    def validate_query(cls, query: str) -> str:
+        return _validate_query_length(query)
+
 
 class SearchCriteria(FacetRequest):
     mode:Literal["keyword"]="keyword"
     sort: SortMode="relevance"
+    schema_version: Literal[1] = 1
+
+
+class SearchFiltersRead(SearchFilters):
+    model_config = ConfigDict(extra="ignore")
+
+
+class SearchCriteriaRead(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    query: QueryText = ""
+    filters: SearchFiltersRead = Field(default_factory=SearchFiltersRead)
+    mode: Literal["keyword"] = "keyword"
+    sort: SortMode = "relevance"
+    schema_version: Literal[1] = 1
+
 
 class SearchRequest(SearchCriteria):
     page_size: PageSize = 10
@@ -59,11 +87,29 @@ class MatchesRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
 
     query: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)
+        str, StringConstraints(strip_whitespace=True, min_length=2, max_length=300)
     ]
     version_id: PositiveId
     page_size: PageSize = 10
     offset: Offset = 0
+
+    @field_validator("query")
+    @classmethod
+    def validate_query(cls, query: str) -> str:
+        return _validate_query_length(query)
+
+
+class HighlightSpan(BaseModel):
+    """Half-open UTF-16 offsets into the final excerpt, for JavaScript string slicing."""
+
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def validate_range(self) -> Self:
+        if self.end <= self.start:
+            raise ValueError("Highlight end must be greater than its start")
+        return self
 
 
 class Passage(BaseModel):
@@ -71,6 +117,14 @@ class Passage(BaseModel):
     section_title: str | None = None
     page_number: int | None = None
     excerpt: str
+    highlights: list[HighlightSpan] = Field(default_factory=list)
+
+
+class SearchTag(BaseModel):
+    id: int
+    name: str
+    color_code: str | None
+    confidence: float
 
 
 class SearchResult(BaseModel):
@@ -90,10 +144,16 @@ class SearchResult(BaseModel):
     file_size: int
     file_type: FileType
     status: ProcessingStatus
+    ingestion_stage: str
+    created_at: datetime
     doc_type: str | None
     match_type: Literal["exact_reference", "metadata", "keyword", "browse"]
     match_count: int
+    score: float
     matches: list[Passage]
+    tags: list[SearchTag]
+    is_scanned: bool = False
+    ocr_score: float | None = None
 
 
 class FacetOption(BaseModel):
@@ -137,9 +197,11 @@ class SavedSearchUpdate(BaseModel):
         return self
 
 
-class SavedSearchResponse(SavedSearchCreate):
-    model_config = ConfigDict(from_attributes=True, extra="forbid")
+class SavedSearchResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
 
     id: int
+    name: SavedName
+    criteria: SearchCriteriaRead
     created_at: datetime
 

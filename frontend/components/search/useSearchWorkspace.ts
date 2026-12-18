@@ -2,54 +2,59 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ApiError } from "@/lib/api";
-import { DocumentCategory } from "@/lib/documentsApi";
-import { fetchSearchCategories, searchBackendDocuments } from "@/lib/searchApi";
-import { DocumentClearanceFilterOption } from "@/components/documents/types";
+import { CLEARANCE_OPTIONS, listCategories } from "@/lib/documentsApi";
+import { queryKeys, STALE_TIMES } from "@/lib/queryKeys";
+import {
+  ApiFacetOption,
+  ApiFacetRequest,
+  ApiSearchCriteriaRead,
+  apiSearchResultToItem,
+  fetchSearchFacets,
+  listSavedSearches,
+  searchDocuments,
+  searchErrorMessage,
+} from "@/lib/searchApi";
+import { Notice } from "@/components/documents/types";
+import {
+  criteriaToState,
+  DEFAULT_FACETS,
+  hasActiveFacets,
+  isDateRangeInvalid,
+  isQueryTooShort,
+  MAX_PAGE,
+  PAGE_SIZE,
+  parseSearchParams,
+  serializeSearchParams,
+  stateToCriteria,
+  stateToSearchRequest,
+} from "./searchUrlState";
 import {
   ActiveFilterChip,
   BackendRequestState,
   SearchFileTypeFilter,
-  SearchMode,
   SearchQueryState,
-  SearchResultItem,
-  SearchStatusFilter,
-  SearchViewLayout,
-  SortOption,
+  SearchStatusValue,
 } from "./types";
 
-const PAGE_SIZE = 10;
 const RECENT_SEARCHES_KEY = "ids_recent_searches_v1";
 const MAX_RECENT_SEARCHES = 6;
 const EMPTY_RECENT: string[] = [];
+const EMPTY_FACETS: Record<string, ApiFacetOption[]> = {};
+const ZERO_FACET_REQUEST: ApiFacetRequest = { query: "", filters: {} };
 
-const VALID_MODES: SearchMode[] = ["smart", "keyword"];
-const VALID_CLEARANCES: DocumentClearanceFilterOption[] = [
-  "All",
-  "Public",
-  "Internal",
-  "Restricted",
-  "Confidential",
-];
-const VALID_FILE_TYPES: SearchFileTypeFilter[] = ["All", "pdf", "docx", "xlsx", "other"];
-const VALID_STATUSES: SearchStatusFilter[] = ["All", "Indexed", "Processing", "Failed"];
-const VALID_SORTS: SortOption[] = ["relevance", "newest", "oldest", "title"];
-const VALID_VIEWS: SearchViewLayout[] = ["cards", "split"];
+const STATUS_LABEL_MAP: Record<SearchStatusValue, string> = {
+  indexed: "Indexed & Ready",
+  processing: "Processing",
+  failed: "Ingestion Failed",
+};
 
-const DEFAULT_QUERY_STATE: SearchQueryState = {
-  query: "",
-  mode: "smart",
-  category: "All",
-  clearance: "All",
-  fileType: "All",
-  cabinet: "All",
-  status: "All",
-  fromDate: "",
-  toDate: "",
-  sort: "relevance",
-  view: "cards",
-  page: 1,
-  browseAll: false,
+const FILE_TYPE_LABEL_MAP: Record<Exclude<SearchFileTypeFilter, "All">, string> = {
+  pdf: "PDF",
+  docx: "Word",
+  xlsx: "Excel / CSV",
+  other: "Images & Other",
 };
 
 // External store for recent searches in localStorage (SSR-safe, referentially stable snapshot)
@@ -115,95 +120,6 @@ function writeRecentSearches(next: string[]) {
   recentListeners.forEach((listener) => listener());
 }
 
-function parseEnum<T extends string>(value: string | null, allowed: readonly T[], fallback: T): T {
-  return value && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
-}
-
-function parseSearchParams(params: URLSearchParams): SearchQueryState {
-  const rawPage = Number(params.get("page") || "1");
-  return {
-    query: params.get("q") || "",
-    mode: parseEnum(params.get("mode"), VALID_MODES, DEFAULT_QUERY_STATE.mode),
-    category: params.get("category") || "All",
-    clearance: parseEnum(params.get("clearance"), VALID_CLEARANCES, DEFAULT_QUERY_STATE.clearance),
-    fileType: parseEnum(params.get("type"), VALID_FILE_TYPES, DEFAULT_QUERY_STATE.fileType),
-    cabinet: params.get("cabinet") || "All",
-    status: parseEnum(params.get("status"), VALID_STATUSES, DEFAULT_QUERY_STATE.status),
-    fromDate: params.get("from") || "",
-    toDate: params.get("to") || "",
-    sort: parseEnum(params.get("sort"), VALID_SORTS, DEFAULT_QUERY_STATE.sort),
-    view: parseEnum(params.get("view"), VALID_VIEWS, DEFAULT_QUERY_STATE.view),
-    page: Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1,
-    browseAll: params.get("browse") === "1",
-  };
-}
-
-function serializeSearchParams(state: SearchQueryState): string {
-  const params = new URLSearchParams();
-  if (state.query.trim()) params.set("q", state.query.trim());
-  if (state.mode !== DEFAULT_QUERY_STATE.mode) params.set("mode", state.mode);
-  if (state.category !== "All") params.set("category", state.category);
-  if (state.clearance !== "All") params.set("clearance", state.clearance);
-  if (state.fileType !== "All") params.set("type", state.fileType);
-  if (state.cabinet !== "All") params.set("cabinet", state.cabinet);
-  if (state.status !== "All") params.set("status", state.status);
-  if (state.fromDate) params.set("from", state.fromDate);
-  if (state.toDate) params.set("to", state.toDate);
-  if (state.sort !== DEFAULT_QUERY_STATE.sort) params.set("sort", state.sort);
-  if (state.view !== DEFAULT_QUERY_STATE.view) params.set("view", state.view);
-  if (state.page > 1) params.set("page", String(state.page));
-  if (state.browseAll) params.set("browse", "1");
-  return params.toString();
-}
-
-function matchesClientQuery(item: SearchResultItem, query: string): boolean {
-  const trimmed = query.trim().toLowerCase();
-  if (!trimmed) return true;
-
-  // Support quoted exact phrases alongside individual tokens
-  const phrases: string[] = [];
-  const remainder = trimmed.replace(/"([^"]+)"/g, (_, phrase: string) => {
-    const clean = phrase.trim();
-    if (clean) phrases.push(clean);
-    return " ";
-  });
-  const tokens = remainder.split(/\s+/).filter(Boolean);
-
-  const searchable = [
-    item.title,
-    item.orderNo,
-    item.category,
-    item.shelfLocation,
-    item.fileName,
-    String(item.seriesYear),
-    item.excerptSnippet,
-    item.tags.map((t) => t.name).join(" "),
-  ]
-    .join(" ")
-    .toLowerCase();
-
-  const phrasesOk = phrases.every((phrase) => searchable.includes(phrase));
-  const tokensOk = tokens.every((token) => searchable.includes(token));
-  return phrasesOk && tokensOk;
-}
-
-function errorMessageFrom(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 401) return "Your session has expired. Please sign in again.";
-    if (err.status === 403) return "You do not have permission to search these records.";
-    return err.message || `Search request failed (${err.status}).`;
-  }
-  return "Unable to reach the archive search service. Please check your connection and try again.";
-}
-
-interface SearchFetchOutcome {
-  key: string;
-  status: "success" | "error";
-  items: SearchResultItem[];
-  usedServerQuery: boolean;
-  error: string | null;
-}
-
 export function useSearchWorkspace() {
   const router = useRouter();
   const pathname = usePathname();
@@ -228,6 +144,16 @@ export function useSearchWorkspace() {
     [state.query]
   );
 
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const clearNotice = useCallback(() => setNotice(null), []);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   // Client-only recent searches (localStorage external store)
   const recentSearches = useSyncExternalStore(
     subscribeRecentSearches,
@@ -250,118 +176,62 @@ export function useSearchWorkspace() {
     writeRecentSearches([]);
   }, []);
 
-  // ---- 2. Authoritative backend state ----
-  const [categories, setCategories] = useState<DocumentCategory[]>([]);
-  const [categoriesState, setCategoriesState] = useState<BackendRequestState>("loading");
-  const [catalogDocuments, setCatalogDocuments] = useState<SearchResultItem[]>([]);
-  const [fetchOutcome, setFetchOutcome] = useState<SearchFetchOutcome | null>(null);
-  const [reloadNonce, setReloadNonce] = useState(0);
-
-  const searchAbortRef = useRef<AbortController | null>(null);
-
-  // Load authoritative categories + baseline authorized catalog once for zero-state counts & facet options
-  useEffect(() => {
-    const controller = new AbortController();
-
-    fetchSearchCategories(controller.signal)
-      .then((cats) => {
-        if (!controller.signal.aborted) {
-          setCategories(cats);
-          setCategoriesState("success");
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setCategoriesState("error");
-        }
-      });
-
-    searchBackendDocuments("", controller.signal)
-      .then(({ items }) => {
-        if (!controller.signal.aborted) {
-          setCatalogDocuments(items);
-        }
-      })
-      .catch(() => {
-        /* Handled on active search request */
-      });
-
-    return () => controller.abort();
-  }, []);
-
-  // Derived zero-state check (purely from client URL state)
-  const hasFacetFilters =
-    state.category !== "All" ||
-    state.clearance !== "All" ||
-    state.fileType !== "All" ||
-    state.cabinet !== "All" ||
-    state.status !== "All" ||
-    Boolean(state.fromDate) ||
-    Boolean(state.toDate);
-
+  // ---- 2. Derived URL state & validation flags ----
+  const hasFacetFilters = hasActiveFacets(state);
   const isZeroState = !state.query.trim() && !hasFacetFilters && !state.browseAll;
+  const isShortQuery = isQueryTooShort(state.query);
+  const dateRangeInvalid = isDateRangeInvalid(state.fromDate, state.toDate);
 
-  // Strip quotes before sending to backend ILIKE endpoint; exact phrase check still runs client-side
-  const backendQuery = state.query.replace(/"/g, "").trim();
-  const activeFetchKey = isZeroState ? null : `${backendQuery}::${reloadNonce}`;
+  const searchRequest = useMemo(() => stateToSearchRequest(state), [state]);
+  const currentCriteria = useMemo(() => stateToCriteria(state), [state]);
 
-  // Execute authoritative backend search whenever activeFetchKey changes (no synchronous setState)
-  useEffect(() => {
-    searchAbortRef.current?.abort();
+  // ---- 3. Authoritative backend state via TanStack Query ----
+  const categoriesQuery = useQuery({
+    queryKey: queryKeys.categories.all,
+    queryFn: () => listCategories(),
+    staleTime: STALE_TIMES.categories,
+  });
 
-    if (!activeFetchKey) {
-      searchAbortRef.current = null;
-      return;
-    }
-
-    const controller = new AbortController();
-    searchAbortRef.current = controller;
-
-    searchBackendDocuments(backendQuery, controller.signal)
-      .then(({ items, usedServerQuery: serverFiltered }) => {
-        if (controller.signal.aborted) return;
-        setFetchOutcome({
-          key: activeFetchKey,
-          status: "success",
-          items,
-          usedServerQuery: serverFiltered,
-          error: null,
-        });
-        if (!backendQuery) {
-          setCatalogDocuments(items);
-        }
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted || (err as Error)?.name === "AbortError") return;
-        setFetchOutcome({
-          key: activeFetchKey,
-          status: "error",
-          items: [],
-          usedServerQuery: false,
-          error: errorMessageFrom(err),
-        });
-      });
-
-    return () => controller.abort();
-  }, [activeFetchKey, backendQuery]);
-
-  // Derive requestState cleanly from activeFetchKey vs latest completed outcome
-  const requestState: BackendRequestState = !activeFetchKey
-    ? "idle"
-    : fetchOutcome?.key !== activeFetchKey
+  const categories = useMemo(() => categoriesQuery.data ?? [], [categoriesQuery.data]);
+  const categoriesState: BackendRequestState = categoriesQuery.isPending
     ? "loading"
-    : fetchOutcome.status;
+    : categoriesQuery.isError
+    ? "error"
+    : "success";
 
-  const searchResults = useMemo(
-    () => (activeFetchKey && fetchOutcome?.key === activeFetchKey ? fetchOutcome.items : []),
-    [activeFetchKey, fetchOutcome]
+  const waitingForLegacyCategory =
+    state.legacyCategoryName !== null && !categoriesQuery.isError;
+
+  const resultsQuery = useQuery({
+    queryKey: queryKeys.search.results(searchRequest),
+    queryFn: ({ signal }) => searchDocuments(searchRequest, signal),
+    enabled: !isZeroState && !isShortQuery && !waitingForLegacyCategory,
+    staleTime: STALE_TIMES.searchResults,
+    placeholderData: keepPreviousData,
+  });
+
+  const zeroFacetsQuery = useQuery({
+    queryKey: queryKeys.search.facets(ZERO_FACET_REQUEST),
+    queryFn: ({ signal }) => fetchSearchFacets(ZERO_FACET_REQUEST, signal),
+    enabled: isZeroState,
+    staleTime: STALE_TIMES.searchFacets,
+  });
+
+  const savedSearchesQuery = useQuery({
+    queryKey: queryKeys.search.saved(),
+    queryFn: ({ signal }) => listSavedSearches(signal),
+    staleTime: STALE_TIMES.savedSearches,
+  });
+
+  // ---- 4. URL state updaters ----
+  const replaceState = useCallback(
+    (next: SearchQueryState) => {
+      const qs = serializeSearchParams(next);
+      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    },
+    [pathname, router]
   );
-  const usedServerQuery =
-    activeFetchKey && fetchOutcome?.key === activeFetchKey ? fetchOutcome.usedServerQuery : false;
-  const errorMessage =
-    activeFetchKey && fetchOutcome?.key === activeFetchKey ? fetchOutcome.error : null;
 
-  // ---- 3. URL state updaters ----
   const updateState = useCallback(
     (patch: Partial<SearchQueryState>, options?: { resetPage?: boolean }) => {
       const next: SearchQueryState = {
@@ -369,15 +239,17 @@ export function useSearchWorkspace() {
         ...patch,
         page: options?.resetPage === false ? patch.page ?? state.page : patch.page ?? 1,
       };
-      const qs = serializeSearchParams(next);
-      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+      replaceState(next);
     },
-    [pathname, router, state]
+    [replaceState, state]
   );
 
   const submitSearch = useCallback(
     (rawQuery?: string) => {
       const target = (rawQuery !== undefined ? rawQuery : draftQuery).trim();
+      if (isQueryTooShort(target)) {
+        return;
+      }
       setDraftState({ base: target, value: target });
       if (target) {
         recordRecentSearch(target);
@@ -394,143 +266,149 @@ export function useSearchWorkspace() {
     updateState({ query: "", page: 1 });
   }, [updateState]);
 
+  const resetFacets = useCallback(() => {
+    updateState({ ...DEFAULT_FACETS, page: 1 });
+  }, [updateState]);
+
+  const browseAllRecords = useCallback(() => {
+    setDraftState({ base: "", value: "" });
+    updateState({ ...DEFAULT_FACETS, query: "", browseAll: true, page: 1 });
+  }, [updateState]);
+
   const resetAllFilters = useCallback(() => {
     setDraftState({ base: "", value: "" });
     router.replace(pathname, { scroll: false });
   }, [pathname, router]);
 
-  const retrySearch = useCallback(() => {
-    setReloadNonce((n) => n + 1);
-  }, []);
-
-  // ---- 4. Derived facet options, counts & filtered/paginated results ----
-  const facetSourceDocuments = isZeroState ? catalogDocuments : searchResults;
-
-  const categoryCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const doc of catalogDocuments) {
-      counts[doc.category] = (counts[doc.category] || 0) + 1;
-    }
-    return counts;
-  }, [catalogDocuments]);
-
-  const availableCategories = useMemo(() => {
-    const names = new Set<string>();
-    for (const cat of categories) {
-      if (cat.name) names.add(cat.name);
-    }
-    for (const doc of catalogDocuments) {
-      if (doc.category) names.add(doc.category);
-    }
-    for (const doc of searchResults) {
-      if (doc.category) names.add(doc.category);
-    }
-    return Array.from(names).sort((a, b) => a.localeCompare(b));
-  }, [categories, catalogDocuments, searchResults]);
-
-  const availableCabinets = useMemo(() => {
-    const cabinets = new Set<string>();
-    for (const doc of [...catalogDocuments, ...searchResults]) {
-      if (doc.cabinet) cabinets.add(doc.cabinet);
-    }
-    return Array.from(cabinets).sort((a, b) => a.localeCompare(b));
-  }, [catalogDocuments, searchResults]);
-
-  const clearanceCounts = useMemo(() => {
-    const counts: Record<DocumentClearanceFilterOption, number> = {
-      All: facetSourceDocuments.length,
-      Public: 0,
-      Internal: 0,
-      Restricted: 0,
-      Confidential: 0,
-    };
-    for (const doc of facetSourceDocuments) {
-      if (doc.clearance in counts) {
-        counts[doc.clearance] += 1;
+  const applySavedSearch = useCallback(
+    (criteria: ApiSearchCriteriaRead) => {
+      const next = criteriaToState(criteria, state.view, state.mode);
+      if (
+        next.categoryId !== null &&
+        categoriesQuery.isSuccess &&
+        !categories.some((c) => c.id === next.categoryId)
+      ) {
+        setNotice({ message: "A saved category no longer exists.", severity: "info" });
       }
-    }
-    return counts;
-  }, [facetSourceDocuments]);
+      setDraftState({ base: next.query, value: next.query });
+      replaceState(next);
+    },
+    [categories, categoriesQuery.isSuccess, replaceState, state.mode, state.view]
+  );
 
-  const filteredResults = useMemo(() => {
-    if (isZeroState) return [];
+  const retrySearch = useCallback(() => {
+    void resultsQuery.refetch();
+  }, [resultsQuery]);
 
-    const hasQuotes = /"[^"]+"/.test(state.query);
-    const needsClientQueryFilter =
-      Boolean(state.query.trim()) && (!usedServerQuery || hasQuotes);
-
-    return searchResults
-      .filter((item) => {
-        if (needsClientQueryFilter && !matchesClientQuery(item, state.query)) return false;
-        if (state.category !== "All" && item.category !== state.category) return false;
-        if (state.clearance !== "All" && item.clearance !== state.clearance) return false;
-        if (state.fileType !== "All" && item.fileType !== state.fileType) return false;
-        if (state.cabinet !== "All" && item.cabinet !== state.cabinet) return false;
-        if (state.status !== "All" && item.processingStatus !== state.status) return false;
-        if (state.fromDate && item.seriesDate && item.seriesDate < state.fromDate) return false;
-        if (state.toDate && item.seriesDate && item.seriesDate > state.toDate) return false;
-        return true;
-      })
-      .sort((a, b) => {
-        if (state.sort === "relevance") {
-          const scoreDiff = (b.relevanceScore ?? -1) - (a.relevanceScore ?? -1);
-          if (scoreDiff !== 0) return scoreDiff;
-          return (b.ingestedDate || "").localeCompare(a.ingestedDate || "");
+  // ---- 5. URL normalization side effects ----
+  // Resolve legacy ?category=<name> URLs to authoritative category_id once categories load
+  useEffect(() => {
+    if (!state.legacyCategoryName || !categoriesQuery.isSuccess) return;
+    const targetName = state.legacyCategoryName.trim().toLowerCase();
+    const matched = categories.find((cat) => cat.name.trim().toLowerCase() === targetName);
+    if (matched) {
+      replaceState({ ...state, categoryId: matched.id, legacyCategoryName: null });
+    } else {
+      const missingName = state.legacyCategoryName;
+      replaceState({ ...state, categoryId: null, legacyCategoryName: null });
+      queueMicrotask(() => {
+        if (isMountedRef.current) {
+          setNotice({
+            message: `Category '${missingName}' no longer exists.`,
+            severity: "info",
+          });
         }
-        if (state.sort === "newest") {
-          return (b.seriesDate || String(b.seriesYear)).localeCompare(
-            a.seriesDate || String(a.seriesYear)
-          );
-        }
-        if (state.sort === "oldest") {
-          return (a.seriesDate || String(a.seriesYear)).localeCompare(
-            b.seriesDate || String(b.seriesYear)
-          );
-        }
-        if (state.sort === "title") {
-          return a.title.localeCompare(b.title);
-        }
-        return 0;
       });
-  }, [isZeroState, searchResults, state, usedServerQuery]);
+    }
+  }, [categories, categoriesQuery.isSuccess, replaceState, state]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredResults.length / PAGE_SIZE));
-  const safePage = Math.min(state.page, totalPages);
+  // ---- 6. Derived search results, pagination & active chips ----
+  const items = useMemo(
+    () => (resultsQuery.data ? resultsQuery.data.results.map(apiSearchResultToItem) : []),
+    [resultsQuery.data]
+  );
 
-  const paginatedResults = useMemo(() => {
-    const start = (safePage - 1) * PAGE_SIZE;
-    return filteredResults.slice(start, start + PAGE_SIZE);
-  }, [filteredResults, safePage]);
+  const total = resultsQuery.data?.total ?? 0;
+  const facets = isZeroState
+    ? zeroFacetsQuery.data?.facets ?? EMPTY_FACETS
+    : resultsQuery.data?.facets ?? zeroFacetsQuery.data?.facets ?? EMPTY_FACETS;
+  const catalogCount = zeroFacetsQuery.data?.total ?? 0;
+
+  const totalPages = Math.min(MAX_PAGE, Math.max(1, Math.ceil(total / PAGE_SIZE)));
+  const isTruncated = total > MAX_PAGE * PAGE_SIZE;
+
+  // Clamp out-of-range ?page= values once authoritative total arrives
+  useEffect(() => {
+    if (isZeroState || isShortQuery || !resultsQuery.data || resultsQuery.isPlaceholderData) {
+      return;
+    }
+    if (total > 0 && state.page > totalPages) {
+      replaceState({ ...state, page: totalPages });
+    } else if (total === 0 && state.page > 1) {
+      replaceState({ ...state, page: 1 });
+    }
+  }, [
+    isShortQuery,
+    isZeroState,
+    replaceState,
+    resultsQuery.data,
+    resultsQuery.isPlaceholderData,
+    state,
+    total,
+    totalPages,
+  ]);
+
+  const requestState: BackendRequestState =
+    isZeroState || isShortQuery
+      ? "idle"
+      : resultsQuery.isPending
+      ? "loading"
+      : resultsQuery.isError
+      ? "error"
+      : "success";
+
+  const isRefreshing =
+    !isZeroState && !isShortQuery && resultsQuery.isFetching && !resultsQuery.isPending;
+
+  const errorMessage = resultsQuery.isError ? searchErrorMessage(resultsQuery.error) : null;
+  const errorStatus =
+    resultsQuery.error instanceof ApiError ? resultsQuery.error.status : null;
 
   const activeFilterChips = useMemo<ActiveFilterChip[]>(() => {
     const chips: ActiveFilterChip[] = [];
-    if (state.category !== "All") {
+
+    if (state.categoryId !== null || state.legacyCategoryName !== null) {
+      const categoryLabel =
+        state.categoryId !== null
+          ? facets.category_id?.find((opt) => opt.value === String(state.categoryId))?.label ??
+            categories.find((c) => c.id === state.categoryId)?.name ??
+            `Category #${state.categoryId}`
+          : state.legacyCategoryName ?? "";
       chips.push({
         key: "category",
-        label: `Category: ${state.category}`,
-        onRemove: () => updateState({ category: "All" }),
+        label: `Category: ${categoryLabel}`,
+        onRemove: () => updateState({ categoryId: null, legacyCategoryName: null }),
       });
     }
+
     if (state.clearance !== "All") {
+      const clearanceLabel =
+        CLEARANCE_OPTIONS.find((opt) => opt.value === state.clearance)?.label ?? state.clearance;
       chips.push({
         key: "clearance",
-        label: `Clearance: ${state.clearance}`,
+        label: `Clearance: ${clearanceLabel}`,
         onRemove: () => updateState({ clearance: "All" }),
       });
     }
+
     if (state.fileType !== "All") {
-      const labelMap: Record<Exclude<SearchFileTypeFilter, "All">, string> = {
-        pdf: "PDF",
-        docx: "Word",
-        xlsx: "Excel / CSV",
-        other: "Images & Other",
-      };
       chips.push({
         key: "fileType",
-        label: `Format: ${labelMap[state.fileType]}`,
+        label: `Format: ${FILE_TYPE_LABEL_MAP[state.fileType]}`,
         onRemove: () => updateState({ fileType: "All" }),
       });
     }
+
     if (state.cabinet !== "All") {
       chips.push({
         key: "cabinet",
@@ -538,13 +416,15 @@ export function useSearchWorkspace() {
         onRemove: () => updateState({ cabinet: "All" }),
       });
     }
+
     if (state.status !== "All") {
       chips.push({
         key: "status",
-        label: `Status: ${state.status}`,
+        label: `Status: ${STATUS_LABEL_MAP[state.status]}`,
         onRemove: () => updateState({ status: "All" }),
       });
     }
+
     if (state.fromDate || state.toDate) {
       const rangeLabel =
         state.fromDate && state.toDate
@@ -558,46 +438,56 @@ export function useSearchWorkspace() {
         onRemove: () => updateState({ fromDate: "", toDate: "" }),
       });
     }
+
     return chips;
-  }, [state, updateState]);
+  }, [categories, facets.category_id, state, updateState]);
 
   const activeFacetCount = activeFilterChips.length;
 
   return {
     // Client URL & input state
-    state: { ...state, page: safePage },
+    state,
     draftQuery,
     setDraftQuery,
     isZeroState,
     hasFacetFilters,
+    isShortQuery,
+    dateRangeInvalid,
     activeFacetCount,
     activeFilterChips,
     recentSearches,
     clearRecentSearches,
+    currentCriteria,
+    notice,
+    clearNotice,
 
     // Authoritative backend state
     categories,
     categoriesState,
-    catalogCount: catalogDocuments.length,
-    categoryCounts,
-    availableCategories,
-    availableCabinets,
-    clearanceCounts,
+    catalogCount,
+    facets,
+    savedSearches: savedSearchesQuery.data ?? [],
+    savedSearchesQuery,
     requestState,
+    isRefreshing,
     errorMessage,
-    usedServerQuery,
+    errorStatus,
 
-    // Derived result slices
-    filteredResults,
-    paginatedResults,
+    // Server-paginated result slice
+    items,
+    total,
     pageSize: PAGE_SIZE,
     totalPages,
+    isTruncated,
 
     // Actions
     updateState,
     submitSearch,
     clearQuery,
+    resetFacets,
+    browseAllRecords,
     resetAllFilters,
+    applySavedSearch,
     retrySearch,
   };
 }

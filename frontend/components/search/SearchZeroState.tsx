@@ -18,9 +18,12 @@ import SearchRoundedIcon from "@mui/icons-material/SearchRounded";
 import FolderOutlinedIcon from "@mui/icons-material/FolderOutlined";
 import ArrowForwardRoundedIcon from "@mui/icons-material/ArrowForwardRounded";
 import HistoryRoundedIcon from "@mui/icons-material/HistoryRounded";
+import BookmarkBorderRoundedIcon from "@mui/icons-material/BookmarkBorderRounded";
 import ExpandMoreRoundedIcon from "@mui/icons-material/ExpandMoreRounded";
 import TipsAndUpdatesOutlinedIcon from "@mui/icons-material/TipsAndUpdatesOutlined";
 
+import type { DocumentCategory } from "@/lib/documentsApi";
+import type { ApiFacetOption, ApiSavedSearch } from "@/lib/searchApi";
 import SearchCommandBar from "./SearchCommandBar";
 import { BackendRequestState, SearchMode } from "./types";
 
@@ -32,14 +35,17 @@ export interface SearchZeroStateProps {
   onClearSearch: () => void;
   searchMode: SearchMode;
   onSearchModeChange: (mode: SearchMode) => void;
-  availableCategories: string[];
-  categoryCounts: Record<string, number>;
+  categories: DocumentCategory[];
+  facets: Record<string, ApiFacetOption[]>;
   categoriesState: BackendRequestState;
   catalogCount: number;
   recentSearches: string[];
   onClearRecentSearches: () => void;
-  onSelectCategory: (category: string) => void;
+  savedSearches: ApiSavedSearch[];
+  onApplySavedSearch: (saved: ApiSavedSearch) => void;
+  onSelectCategory: (categoryId: number) => void;
   onBrowseAll: () => void;
+  queryError?: string | null;
 }
 
 const SUPPORTED_TIPS = [
@@ -54,9 +60,9 @@ const SUPPORTED_TIPS = [
     desc: "Wrap words in double quotes to require an exact contiguous phrase.",
   },
   {
-    label: "Physical Location Lookup",
-    example: "Cabinet A",
-    desc: "Locate records filed under a specific archive cabinet or shelf label.",
+    label: "Full-Text Content Search",
+    example: "penalty assessment",
+    desc: "Search inside indexed document text as well as titles, file names, and shelf labels.",
   },
 ];
 
@@ -68,15 +74,28 @@ export default function SearchZeroState({
   onClearSearch,
   searchMode,
   onSearchModeChange,
-  availableCategories,
-  categoryCounts,
+  categories,
+  facets,
   categoriesState,
   catalogCount,
   recentSearches,
   onClearRecentSearches,
+  savedSearches,
+  onApplySavedSearch,
   onSelectCategory,
   onBrowseAll,
+  queryError,
 }: SearchZeroStateProps) {
+  const categoryCountMap = new Map<number, number>();
+  for (const opt of facets.category_id ?? []) {
+    const id = Number(opt.value);
+    if (Number.isSafeInteger(id)) {
+      categoryCountMap.set(id, opt.count);
+    }
+  }
+  const hasFacetCounts = facets.category_id !== undefined;
+  const visibleSavedSearches = savedSearches.slice(0, 6);
+
   return (
     <Box sx={{ width: "100%", maxWidth: 920, mx: "auto", py: { xs: 1.5, md: 3 } }}>
       {/* Centered Discovery Hero */}
@@ -114,15 +133,15 @@ export default function SearchZeroState({
             component="h1"
             sx={{ fontWeight: 800, fontSize: { xs: "1.3rem", sm: "1.55rem" }, mb: 0.75 }}
           >
-            Smart Document Search
+            Archive Document Search
           </Typography>
 
           <Typography
             variant="body2"
             sx={{ color: "text.secondary", maxWidth: 560, mx: "auto", lineHeight: 1.6 }}
           >
-            Query administrative directives, treasury guidelines, and archived municipal records
-            by title, order code, file name, or shelf location.
+            Search administrative directives, treasury guidelines, and archived municipal records
+            across document text, titles, order codes, and shelf locations.
           </Typography>
         </Box>
 
@@ -135,61 +154,107 @@ export default function SearchZeroState({
           onClear={onClearSearch}
           searchMode={searchMode}
           onSearchModeChange={onSearchModeChange}
+          externalError={queryError}
         />
 
-        {/* Recent Searches */}
-        {recentSearches.length > 0 && (
-          <Box
+        {/* Recent & Saved Searches */}
+        {(recentSearches.length > 0 || visibleSavedSearches.length > 0) && (
+          <Stack
+            spacing={1.25}
             sx={{
               mt: 2,
               pt: 1.75,
               borderTop: "1px solid",
               borderColor: "divider",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              flexWrap: "wrap",
-              gap: 1,
             }}
           >
-            <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 0.75 }}>
-              <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", mr: 0.5 }}>
-                <HistoryRoundedIcon sx={{ fontSize: 15, color: "text.secondary" }} aria-hidden="true" />
-                <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 600 }}>
-                  Recent:
-                </Typography>
-              </Stack>
-              {recentSearches.map((term) => (
-                <Chip
-                  key={term}
-                  label={term}
-                  size="small"
-                  variant="outlined"
-                  onClick={() => onSubmitSearch(term)}
-                  sx={{
-                    borderRadius: 1.25,
-                    fontSize: "0.76rem",
-                    minHeight: 30,
-                    cursor: "pointer",
-                  }}
-                />
-              ))}
-            </Box>
+            {visibleSavedSearches.length > 0 && (
+              <Box
+                sx={{
+                  display: "flex",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 0.75,
+                }}
+              >
+                <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", mr: 0.5 }}>
+                  <BookmarkBorderRoundedIcon
+                    sx={{ fontSize: 15, color: "primary.main" }}
+                    aria-hidden="true"
+                  />
+                  <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 600 }}>
+                    Saved:
+                  </Typography>
+                </Stack>
+                {visibleSavedSearches.map((saved) => (
+                  <Chip
+                    key={saved.id}
+                    label={saved.name}
+                    size="small"
+                    variant="outlined"
+                    color="primary"
+                    onClick={() => onApplySavedSearch(saved)}
+                    sx={{
+                      borderRadius: 1.25,
+                      fontSize: "0.76rem",
+                      minHeight: 30,
+                      cursor: "pointer",
+                    }}
+                  />
+                ))}
+              </Box>
+            )}
 
-            <Button
-              size="small"
-              variant="text"
-              onClick={onClearRecentSearches}
-              sx={{
-                textTransform: "none",
-                fontSize: "0.74rem",
-                color: "text.secondary",
-                minHeight: 30,
-              }}
-            >
-              Clear history
-            </Button>
-          </Box>
+            {recentSearches.length > 0 && (
+              <Box
+                sx={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 1,
+                }}
+              >
+                <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 0.75 }}>
+                  <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", mr: 0.5 }}>
+                    <HistoryRoundedIcon sx={{ fontSize: 15, color: "text.secondary" }} aria-hidden="true" />
+                    <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 600 }}>
+                      Recent:
+                    </Typography>
+                  </Stack>
+                  {recentSearches.map((term) => (
+                    <Chip
+                      key={term}
+                      label={term}
+                      size="small"
+                      variant="outlined"
+                      onClick={() => onSubmitSearch(term)}
+                      sx={{
+                        borderRadius: 1.25,
+                        fontSize: "0.76rem",
+                        minHeight: 30,
+                        cursor: "pointer",
+                      }}
+                    />
+                  ))}
+                </Box>
+
+                <Button
+                  size="small"
+                  variant="text"
+                  onClick={onClearRecentSearches}
+                  sx={{
+                    textTransform: "none",
+                    fontSize: "0.74rem",
+                    color: "text.secondary",
+                    minHeight: 30,
+                  }}
+                >
+                  Clear history
+                </Button>
+              </Box>
+            )}
+          </Stack>
         )}
       </Paper>
 
@@ -248,7 +313,7 @@ export default function SearchZeroState({
               <Skeleton key={idx} variant="rectangular" height={86} sx={{ borderRadius: 2 }} />
             ))}
           </Box>
-        ) : availableCategories.length > 0 ? (
+        ) : categories.length > 0 ? (
           <Box
             sx={{
               display: "grid",
@@ -256,12 +321,12 @@ export default function SearchZeroState({
               gap: 1.5,
             }}
           >
-            {availableCategories.map((category) => {
-              const count = categoryCounts[category];
+            {categories.map((category) => {
+              const count = hasFacetCounts ? categoryCountMap.get(category.id) ?? 0 : undefined;
               return (
                 <ButtonBase
-                  key={category}
-                  onClick={() => onSelectCategory(category)}
+                  key={category.id}
+                  onClick={() => onSelectCategory(category.id)}
                   sx={(theme) => ({
                     display: "flex",
                     flexDirection: "column",
@@ -316,7 +381,7 @@ export default function SearchZeroState({
                     variant="subtitle2"
                     sx={{ fontWeight: 700, color: "text.primary", lineHeight: 1.35 }}
                   >
-                    {category}
+                    {category.name}
                   </Typography>
                 </ButtonBase>
               );

@@ -10,6 +10,23 @@ const UI_CLEARANCE: Record<ClearanceLevelValue, DocumentClearance> = {
   top_secret: "Restricted",
 };
 
+export function toUiClearance(level: ClearanceLevelValue): DocumentClearance {
+  return UI_CLEARANCE[level] ?? "Public";
+}
+
+export function deriveIngestionSummary(
+  status: ArchiveDocument["status"],
+  rawStage: string | undefined
+): string {
+  if (status === "Failed") {
+    return `Ingestion failed: ${(rawStage || "").replace(/^failed:\s*/i, "")}`;
+  }
+  if (status === "Processing") {
+    return `Ingestion in progress (${rawStage || "uploaded"}).`;
+  }
+  return "";
+}
+
 // Current version if flagged, otherwise the highest version number
 export function pickCurrentVersion(doc: ApiDocument): ApiDocumentVersion | undefined {
   return (
@@ -33,7 +50,7 @@ function toFileType(ext: string): DocumentFileType {
 }
 
 // "Cabinet A • Shelf 1 • Binder 01" -> ["Cabinet A", "Shelf 1", "Binder 01"]
-function splitShelfLocation(location: string | null) {
+export function splitShelfLocation(location: string | null) {
   const parts = (location || "").split("•").map((p) => p.trim());
   return { cabinet: parts[0] || "", shelf: parts[1] || "", folder: parts[2] || "" };
 }
@@ -55,7 +72,7 @@ export function apiDocumentToArchive(doc: ApiDocument): ArchiveDocument {
     orderNo: doc.department_order || "",
     seriesYear: Number((doc.series_years || "").slice(0, 4)) || "",
     category: doc.category?.name || "Uncategorized",
-    clearance: UI_CLEARANCE[doc.clearance_level] ?? "Public",
+    clearance: toUiClearance(doc.clearance_level),
     cabinet,
     shelf,
     folder,
@@ -72,12 +89,7 @@ export function apiDocumentToArchive(doc: ApiDocument): ArchiveDocument {
       name: t.document_tag.name,
       score: t.confidence_score,
     })),
-    summary:
-      status === "Failed"
-        ? `Ingestion failed: ${version?.status.replace(/^failed:\s*/i, "")}`
-        : status === "Processing"
-        ? `Ingestion in progress (${version?.status || "uploaded"}).`
-        : "",
+    summary: deriveIngestionSummary(status, version?.status),
     uploadedBy: {
       username: doc.created_by?.username,
       name: fullName(doc.created_by),

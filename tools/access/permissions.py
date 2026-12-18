@@ -7,6 +7,21 @@ from typing import Optional, List
 from sqlalchemy import ColumnElement, String, cast, func, true
 from api.models.document import DocumentModel
 
+READ_ALL_DOCUMENTS = "documents:read_all"
+READ_PUBLIC_DOCUMENTS = "documents:read_public"
+_PERMISSION_ALIASES = {
+    READ_ALL_DOCUMENTS: {"documents.read_all", "document.read_all", "document:read_all"},
+    READ_PUBLIC_DOCUMENTS: {"document:read_public", "documents.read_public"},
+}
+
+
+def has_permission(granted: set[str], permission: str) -> bool:
+    return (
+        "*" in granted
+        or permission in granted
+        or not granted.isdisjoint(_PERMISSION_ALIASES.get(permission, ()))
+    )
+
 current_allowed_clearance: ContextVar[Optional[List[str]]] = ContextVar("current_allowed_clearance", default=None)
 
 # Documents the user @-targeted in THIS chat request. When set, content tools may only read these.

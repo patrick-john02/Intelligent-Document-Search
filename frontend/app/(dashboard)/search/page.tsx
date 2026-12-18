@@ -1,6 +1,7 @@
 "use client";
 
-import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import Box from "@mui/material/Box";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
@@ -12,8 +13,7 @@ import Pagination from "@mui/material/Pagination";
 import Alert from "@mui/material/Alert";
 import Snackbar from "@mui/material/Snackbar";
 import CssBaseline from "@mui/material/CssBaseline";
-import useMediaQuery from "@mui/material/useMediaQuery";
-import { alpha, useTheme } from "@mui/material/styles";
+import { alpha } from "@mui/material/styles";
 
 import SearchRoundedIcon from "@mui/icons-material/SearchRounded";
 import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
@@ -24,7 +24,9 @@ import DashboardNavbar from "@/components/DashboardNavbar";
 import AppTheme from "@/shared-theme/AppTheme";
 import { useAuth } from "@/context/AuthContext";
 import { getDefaultRole } from "@/components/dashboard/types";
+import { ApiError } from "@/lib/api";
 import { getDocument } from "@/lib/documentsApi";
+import { queryKeys, STALE_TIMES } from "@/lib/queryKeys";
 import { searchResultToArchiveDocument } from "@/lib/searchApi";
 import { apiDocumentToArchive } from "@/components/documents/documentMapper";
 import { ArchiveDocument, Notice, NoticeSeverity } from "@/components/documents/types";
@@ -37,14 +39,12 @@ import SearchFacetPanel from "@/components/search/SearchFacetPanel";
 import ActiveFiltersBar from "@/components/search/ActiveFiltersBar";
 import SearchZeroState from "@/components/search/SearchZeroState";
 import MayumiAiSynthesisCard from "@/components/search/MayumiAiSynthesisCard";
-import SmartSearchResultCard from "@/components/search/SmartSearchResultCard";
 import SearchSplitPaneView from "@/components/search/SearchSplitPaneView";
 import SmartSearchSkeleton from "@/components/search/SmartSearchSkeleton";
+import SavedSearchesMenu from "@/components/search/SavedSearchesMenu";
 import { SearchResultItem } from "@/components/search/types";
 
 function SmartSearchWorkspace() {
-  const theme = useTheme();
-  const isMdUp = useMediaQuery(theme.breakpoints.up("md"));
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const {
@@ -52,47 +52,115 @@ function SmartSearchWorkspace() {
     draftQuery,
     setDraftQuery,
     isZeroState,
+    isShortQuery,
+    dateRangeInvalid,
     activeFacetCount,
     activeFilterChips,
     recentSearches,
     clearRecentSearches,
+    currentCriteria,
+    notice: workspaceNotice,
+    clearNotice: clearWorkspaceNotice,
+    categories,
     categoriesState,
     catalogCount,
-    categoryCounts,
-    availableCategories,
-    availableCabinets,
-    clearanceCounts,
+    facets,
+    savedSearches,
+    savedSearchesQuery,
     requestState,
+    isRefreshing,
     errorMessage,
-    filteredResults,
-    paginatedResults,
+    errorStatus,
+    items,
+    total,
     pageSize,
     totalPages,
+    isTruncated,
     updateState,
     submitSearch,
     clearQuery,
+    resetFacets,
+    browseAllRecords,
     resetAllFilters,
+    applySavedSearch,
     retrySearch,
   } = useSearchWorkspace();
 
   // Ephemeral client UI state (strictly separated from backend data & URL query state)
   const [isDesktopRailOpen, setIsDesktopRailOpen] = useState(true);
   const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState(false);
-  const [previewDoc, setPreviewDoc] = useState<ArchiveDocument | null>(null);
+  const [previewItem, setPreviewItem] = useState<SearchResultItem | null>(null);
+  const [dismissedPreviewErrorKey, setDismissedPreviewErrorKey] = useState<string | null>(null);
   const [isAiDrawerOpen, setIsAiDrawerOpen] = useState(false);
-  const [aiTargetDoc, setAiTargetDoc] = useState<DocumentAiTarget | ArchiveDocument | SearchResultItem | null>(
-    null
-  );
-  const [notice, setNotice] = useState<Notice | null>(null);
+  const [aiTargetDoc, setAiTargetDoc] = useState<
+    DocumentAiTarget | ArchiveDocument | SearchResultItem | null
+  >(null);
+  const [pageNotice, setPageNotice] = useState<Notice | null>(null);
 
   const notify = useCallback((message: string, severity: NoticeSeverity = "success") => {
-    setNotice({ message, severity });
+    setPageNotice({ message, severity });
   }, []);
+
+  // Preview detail query keyed on the currently open item (prevents race/reopen bugs)
+  const previewId = previewItem?.id ?? null;
+  const previewDetail = useQuery({
+    queryKey: queryKeys.documents.detail(previewId ?? 0),
+    queryFn: ({ signal }) => {
+      if (previewId === null) {
+        return Promise.reject(new Error("No document selected"));
+      }
+      return getDocument(previewId, signal);
+    },
+    enabled: previewId !== null,
+    staleTime: STALE_TIMES.documentDetail,
+  });
+
+  const previewDoc: ArchiveDocument | null = previewItem
+    ? previewDetail.data
+      ? apiDocumentToArchive(previewDetail.data)
+      : searchResultToArchiveDocument(previewItem)
+    : null;
+
+  const previewErrorKey =
+    previewItem &&
+    previewDetail.error instanceof ApiError &&
+    (previewDetail.error.status === 404 || previewDetail.error.status === 403)
+      ? `${previewItem.id}:${previewDetail.errorUpdatedAt}`
+      : null;
+
+  const previewAccessNotice = useMemo<Notice | null>(() => {
+    if (!previewErrorKey || dismissedPreviewErrorKey === previewErrorKey) {
+      return null;
+    }
+    return {
+      message:
+        previewDetail.error instanceof ApiError && previewDetail.error.status === 404
+          ? "This document is no longer available."
+          : "You do not have clearance to open this document.",
+      severity: "error",
+    };
+  }, [dismissedPreviewErrorKey, previewDetail.error, previewErrorKey]);
+
+  const activeNotice = pageNotice ?? previewAccessNotice ?? workspaceNotice;
+
+  const handleCloseNotice = useCallback(() => {
+    if (pageNotice) {
+      setPageNotice(null);
+      return;
+    }
+    if (previewAccessNotice && previewErrorKey) {
+      setDismissedPreviewErrorKey(previewErrorKey);
+      return;
+    }
+    if (workspaceNotice) {
+      clearWorkspaceNotice();
+    }
+  }, [clearWorkspaceNotice, pageNotice, previewAccessNotice, previewErrorKey, workspaceNotice]);
 
   // Keyboard shortcuts: Ctrl+K / Cmd+K or "/" focuses the search bar when no overlay/input is active
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (previewDoc || isAiDrawerOpen || isMobileFiltersOpen) return;
+      if (previewItem || isAiDrawerOpen || isMobileFiltersOpen) return;
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -116,17 +184,10 @@ function SmartSearchWorkspace() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [previewDoc, isAiDrawerOpen, isMobileFiltersOpen]);
+  }, [previewItem, isAiDrawerOpen, isMobileFiltersOpen]);
 
   const handleOpenPreview = useCallback((item: SearchResultItem) => {
-    setPreviewDoc(searchResultToArchiveDocument(item));
-    getDocument(item.id)
-      .then((fresh) => {
-        setPreviewDoc(apiDocumentToArchive(fresh));
-      })
-      .catch(() => {
-        /* keep mapped search record if detail refresh fails */
-      });
+    setPreviewItem(item);
   }, []);
 
   const handleOpenAiDrawer = useCallback((doc: SearchResultItem | ArchiveDocument) => {
@@ -134,9 +195,9 @@ function SmartSearchWorkspace() {
     setIsAiDrawerOpen(true);
   }, []);
 
-  // Never render split-pane on small screens even if ?view=split is in the URL
-  const effectiveLayout = isMdUp ? state.view : "cards";
   const isLoading = requestState === "loading";
+  const hasIndexedResults = items.some((item) => item.processingStatus === "Indexed");
+  const shortQueryError = isShortQuery ? "Enter at least 2 characters" : null;
 
   return (
     <>
@@ -149,14 +210,19 @@ function SmartSearchWorkspace() {
           onClearSearch={clearQuery}
           searchMode={state.mode}
           onSearchModeChange={(mode) => updateState({ mode }, { resetPage: false })}
-          availableCategories={availableCategories}
-          categoryCounts={categoryCounts}
+          categories={categories}
+          facets={facets}
           categoriesState={categoriesState}
           catalogCount={catalogCount}
           recentSearches={recentSearches}
           onClearRecentSearches={clearRecentSearches}
-          onSelectCategory={(category) => updateState({ category, browseAll: false, page: 1 })}
-          onBrowseAll={() => updateState({ browseAll: true, page: 1 })}
+          savedSearches={savedSearches}
+          onApplySavedSearch={(saved) => applySavedSearch(saved.criteria)}
+          onSelectCategory={(categoryId) =>
+            updateState({ categoryId, legacyCategoryName: null, browseAll: false, page: 1 })
+          }
+          onBrowseAll={browseAllRecords}
+          queryError={shortQueryError}
         />
       ) : (
         <Box sx={{ width: "100%" }}>
@@ -190,6 +256,7 @@ function SmartSearchWorkspace() {
               onToggleDesktopRail={() => setIsDesktopRailOpen((prev) => !prev)}
               onOpenMobileFilters={() => setIsMobileFiltersOpen(true)}
               isLoading={isLoading}
+              externalError={shortQueryError}
             />
           </Box>
 
@@ -224,23 +291,13 @@ function SmartSearchWorkspace() {
                 >
                   <SearchFacetPanel
                     state={state}
-                    availableCategories={availableCategories}
-                    availableCabinets={availableCabinets}
-                    clearanceCounts={clearanceCounts}
+                    facets={facets}
+                    total={total}
+                    categories={categories}
                     activeFacetCount={activeFacetCount}
+                    isDateRangeInvalid={dateRangeInvalid}
                     onUpdate={(patch) => updateState(patch)}
-                    onResetFilters={() =>
-                      updateState({
-                        category: "All",
-                        clearance: "All",
-                        fileType: "All",
-                        cabinet: "All",
-                        status: "All",
-                        fromDate: "",
-                        toDate: "",
-                        page: 1,
-                      })
-                    }
+                    onResetFilters={resetFacets}
                   />
                 </Paper>
               </Box>
@@ -251,88 +308,103 @@ function SmartSearchWorkspace() {
               sx={{
                 flex: 1,
                 minWidth: 0,
-                maxWidth: effectiveLayout === "cards" ? 960 : "100%",
+                maxWidth: "100%",
               }}
             >
               <ActiveFiltersBar
-                totalCount={filteredResults.length}
+                totalCount={total}
                 page={state.page}
                 pageSize={pageSize}
                 activeQuery={state.query}
                 sortBy={state.sort}
                 onSortChange={(sort) => updateState({ sort, page: 1 })}
-                viewLayout={effectiveLayout}
-                onViewLayoutChange={(view) => updateState({ view }, { resetPage: false })}
                 activeChips={activeFilterChips}
                 onClearAllFilters={resetAllFilters}
                 isLoading={isLoading}
+                isTruncated={isTruncated}
+                savedSearchesSlot={
+                  <SavedSearchesMenu
+                    currentCriteria={currentCriteria}
+                    canSaveCurrent={!isZeroState && !isShortQuery}
+                    categories={categories}
+                    savedSearchesQuery={savedSearchesQuery}
+                    onApplySavedSearch={applySavedSearch}
+                    onNotify={notify}
+                  />
+                }
               />
 
-              {/* Grounded Mayumi AI Synthesis (Smart Search mode with active query) */}
+              {/* Grounded Mayumi AI Synthesis (Keyword + AI summary mode, page 1, with indexed results) */}
               {!isLoading &&
+                !isShortQuery &&
                 requestState !== "error" &&
                 state.mode === "smart" &&
-                state.query.trim() &&
-                filteredResults.length > 0 && (
+                Boolean(state.query.trim()) &&
+                state.page === 1 &&
+                hasIndexedResults && (
                   <MayumiAiSynthesisCard
                     searchQuery={state.query}
-                    results={filteredResults}
+                    results={items}
                     onPreviewDocument={handleOpenPreview}
                     onAskAi={handleOpenAiDrawer}
                     onNotify={notify}
                   />
                 )}
 
-              {/* Results Region: Loading / Error / Data / Empty */}
-              {isLoading ? (
-                <SmartSearchSkeleton count={4} layout={effectiveLayout} />
+              {/* Results Region: Short-Query Help / Loading / Error / Data / Empty */}
+              {isShortQuery ? (
+                <Alert severity="info" variant="outlined" sx={{ borderRadius: 2 }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                    Search query is too short
+                  </Typography>
+                  <Typography variant="body2">
+                    Enter at least 2 characters to search, or clear the query to browse records.
+                  </Typography>
+                </Alert>
+              ) : isLoading ? (
+                <SmartSearchSkeleton count={4} layout="split" />
               ) : requestState === "error" ? (
                 <Alert
                   severity="error"
                   variant="outlined"
                   sx={{ borderRadius: 2, alignItems: "center" }}
                   action={
-                    <Button
-                      color="inherit"
-                      size="small"
-                      onClick={retrySearch}
-                      startIcon={<RefreshRoundedIcon sx={{ fontSize: 16 }} />}
-                      sx={{ textTransform: "none", fontWeight: 700 }}
-                    >
-                      Retry
-                    </Button>
+                    errorStatus !== 422 ? (
+                      <Button
+                        color="inherit"
+                        size="small"
+                        onClick={retrySearch}
+                        startIcon={<RefreshRoundedIcon sx={{ fontSize: 16 }} />}
+                        sx={{ textTransform: "none", fontWeight: 700 }}
+                      >
+                        Retry
+                      </Button>
+                    ) : undefined
                   }
                 >
                   <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                    Could not load search results
+                    {errorStatus === 422
+                      ? "Adjust your search or filters"
+                      : "Could not load search results"}
                   </Typography>
                   <Typography variant="body2">{errorMessage}</Typography>
                 </Alert>
-              ) : paginatedResults.length > 0 ? (
-                <>
-                  {effectiveLayout === "cards" ? (
-                    <Stack spacing={1.75} sx={{ width: "100%" }}>
-                      {paginatedResults.map((item) => (
-                        <SmartSearchResultCard
-                          key={item.id}
-                          item={item}
-                          searchQuery={state.query}
-                          onPreview={handleOpenPreview}
-                          onAskAi={handleOpenAiDrawer}
-                          onNotify={notify}
-                        />
-                      ))}
-                    </Stack>
-                  ) : (
-                    <SearchSplitPaneView
-                      key={`split-page-${state.page}-${state.query}`}
-                      results={paginatedResults}
-                      searchQuery={state.query}
-                      onPreview={handleOpenPreview}
-                      onAskAi={handleOpenAiDrawer}
-                      onNotify={notify}
-                    />
-                  )}
+              ) : items.length > 0 ? (
+                <Box
+                  aria-busy={isRefreshing || undefined}
+                  sx={{
+                    opacity: isRefreshing ? 0.6 : 1,
+                    transition: "opacity 0.15s ease",
+                  }}
+                >
+                  <SearchSplitPaneView
+                    key={`split-page-${state.page}-${state.query}`}
+                    results={items}
+                    searchQuery={state.query}
+                    onPreview={handleOpenPreview}
+                    onAskAi={handleOpenAiDrawer}
+                    onNotify={notify}
+                  />
 
                   {totalPages > 1 && (
                     <Box sx={{ display: "flex", justifyContent: "center", mt: 3 }}>
@@ -341,7 +413,13 @@ function SmartSearchWorkspace() {
                         page={state.page}
                         onChange={(_, nextPage) => {
                           updateState({ page: nextPage }, { resetPage: false });
-                          window.scrollTo({ top: 0, behavior: "smooth" });
+                          const prefersReducedMotion =
+                            typeof window !== "undefined" &&
+                            window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+                          window.scrollTo({
+                            top: 0,
+                            behavior: prefersReducedMotion ? "auto" : "smooth",
+                          });
                         }}
                         color="primary"
                         shape="rounded"
@@ -350,7 +428,7 @@ function SmartSearchWorkspace() {
                       />
                     </Box>
                   )}
-                </>
+                </Box>
               ) : (
                 <Paper
                   elevation={0}
@@ -393,20 +471,7 @@ function SmartSearchWorkspace() {
                     <Button
                       variant="contained"
                       size="small"
-                      onClick={() =>
-                        updateState({
-                          query: "",
-                          category: "All",
-                          clearance: "All",
-                          fileType: "All",
-                          cabinet: "All",
-                          status: "All",
-                          fromDate: "",
-                          toDate: "",
-                          browseAll: true,
-                          page: 1,
-                        })
-                      }
+                      onClick={browseAllRecords}
                       sx={{
                         borderRadius: 1.5,
                         textTransform: "none",
@@ -449,23 +514,13 @@ function SmartSearchWorkspace() {
             </Box>
             <SearchFacetPanel
               state={state}
-              availableCategories={availableCategories}
-              availableCabinets={availableCabinets}
-              clearanceCounts={clearanceCounts}
+              facets={facets}
+              total={total}
+              categories={categories}
               activeFacetCount={activeFacetCount}
+              isDateRangeInvalid={dateRangeInvalid}
               onUpdate={(patch) => updateState(patch)}
-              onResetFilters={() =>
-                updateState({
-                  category: "All",
-                  clearance: "All",
-                  fileType: "All",
-                  cabinet: "All",
-                  status: "All",
-                  fromDate: "",
-                  toDate: "",
-                  page: 1,
-                })
-              }
+              onResetFilters={resetFacets}
               onCloseMobile={() => setIsMobileFiltersOpen(false)}
             />
           </Drawer>
@@ -476,9 +531,9 @@ function SmartSearchWorkspace() {
       <DocumentPreviewModal
         document={previewDoc}
         open={Boolean(previewDoc)}
-        onClose={() => setPreviewDoc(null)}
+        onClose={() => setPreviewItem(null)}
         onAskMayumi={(doc) => {
-          setPreviewDoc(null);
+          setPreviewItem(null);
           handleOpenAiDrawer(doc);
         }}
       />
@@ -493,19 +548,19 @@ function SmartSearchWorkspace() {
 
       {/* Single Page-Level Feedback Snackbar */}
       <Snackbar
-        open={Boolean(notice)}
+        open={Boolean(activeNotice)}
         autoHideDuration={3000}
-        onClose={() => setNotice(null)}
+        onClose={handleCloseNotice}
         anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
       >
-        {notice ? (
+        {activeNotice ? (
           <Alert
-            onClose={() => setNotice(null)}
-            severity={notice.severity}
+            onClose={handleCloseNotice}
+            severity={activeNotice.severity}
             variant="filled"
             sx={{ width: "100%", borderRadius: 1.5 }}
           >
-            {notice.message}
+            {activeNotice.message}
           </Alert>
         ) : undefined}
       </Snackbar>
@@ -542,7 +597,7 @@ export default function SmartSearchPage(props: { disableCustomTheme?: boolean })
             <DashboardNavbar currentRole={effectiveRole} />
           </Box>
 
-          <Suspense fallback={<SmartSearchSkeleton count={4} />}>
+          <Suspense fallback={<SmartSearchSkeleton count={4} layout="split" />}>
             <SmartSearchWorkspace />
           </Suspense>
         </Box>
