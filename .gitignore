@@ -58,6 +58,7 @@ storage/*
 !storage/.gitkeep
 temp/*
 !temp/.gitkeep
+ocr_eval_results/
 
 # ==========================================
 # Machine Learning Weights & Vector Indexes

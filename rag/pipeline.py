@@ -26,7 +26,7 @@ from rag.archive_store import get_uploader_clearance, save_alon_result
 
 logger = logging.getLogger(__name__)
 
-OCR_EXTENSIONS = {"pdf", "png", "jpg", "jpeg", "tiff", "bmp", "webp"}
+OCR_EXTENSIONS = {"pdf", "png", "jpg", "jpeg", "tiff", "tif", "bmp", "webp"}
 
 TASK_OPTIONS = dict(bind=True, max_retries=3, acks_late=True)
 
