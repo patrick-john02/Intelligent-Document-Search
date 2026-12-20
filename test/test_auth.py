@@ -5,7 +5,6 @@ from core.security import get_password_hash , create_access_token
 from api.models.users import Users
 from api.models.enums.user import AccountStatus
 from datetime import date , datetime
-from main import app
 from core.dependencies import get_db
 from test.session_helpers import TEST_SID, active_session
 
@@ -56,10 +55,16 @@ async def override_get_db():
     yield MockAsyncSession()
     
 
-app.dependency_overrides[get_db] = override_get_db
+@pytest.fixture
+async def app(monkeypatch):
+    # LangGraph's async checkpointer needs a running loop during import.
+    from main import app
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
+    return app
 
 @pytest.mark.anyio
-async def test_login():
+async def test_login(app):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         response =await client.post(
@@ -79,7 +84,7 @@ async def test_login():
         
 
 @pytest.mark.anyio
-async def test_wrong_pass():
+async def test_wrong_pass(app):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.post(
@@ -96,7 +101,7 @@ async def test_wrong_pass():
 
 
 @pytest.mark.anyio
-async def test_rout_with_token():
+async def test_rout_with_token(app):
     token = create_access_token(data={"sub": "juan"}, session_id=TEST_SID)
     
     transport = ASGITransport(app=app)

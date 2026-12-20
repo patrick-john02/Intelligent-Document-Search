@@ -21,9 +21,6 @@ from tools.archiving.archive_tools import ARCHIVE_TOOLS
 from tools.records.lookup import RECORDS_TOOLS
 
 #reporting tools
-from tools.reporting.reporting_tools import archive_activity_summary_tool, review_queue_status_tool, list_attention_items_tool
-
-#reporting tool
 from tools.reporting.reporting_tools import REPORTING_TOOLS
 
 #researcher tool
@@ -44,15 +41,6 @@ DOC_ANALYSIS_TOOLS: List[BaseTool] = [
     compare_document_tool,
     detect_duplicates_tool,
 ]
-
-REPORTING_TOOLS:List[BaseTool] = [
-    archive_activity_summary_tool,
-    review_queue_status_tool,
-    list_attention_items_tool,
-]
-
-# ARCHIVE_TOOLS: List[BaseTool]= []
-
 
 ALL_TOOLS: List[BaseTool] = list({
     t.name: t for t in [

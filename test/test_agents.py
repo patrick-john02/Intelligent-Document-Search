@@ -1,7 +1,8 @@
 import asyncio
-from agents.graph import app as agent_app
 
 async def main():
+    from agents.graph import app as agent_app
+
     config = {"configurable": {"thread_id": "test-thread-1"}}
 
         # Test 1: Researcher ReAct Agent
