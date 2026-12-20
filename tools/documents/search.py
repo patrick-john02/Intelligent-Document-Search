@@ -11,12 +11,15 @@ from tools.analysis.fetch import resolve_document_content, UNVERIFIED_NOTE
 
 from api.models.users import Users
 from api.models.enums.docs import ClearanceLevel, get_subordinate_clearance_levels
-from tools.access.permissions import get_user_clearance_levels
+from tools.access.permissions import (
+    active_clearance_levels,
+    current_allowed_clearance,
+    get_user_clearance_levels,
+    scope_to_targets,
+)
 from core.configurations import app_settings
 from rag.reranker import reranker
 from rag.classification.labels import DOC_TYPES
-
-from tools.access.permissions import get_user_clearance_levels, current_allowed_clearance, scope_to_targets
 
 logger = logging.getLogger(__name__)
 
@@ -432,6 +435,14 @@ async def fetch_parent_context(
     Enables the Document Analysis Agent to expand from a precise child chunk
     to the full surrounding parent context.
     """
+    allowed = await resolve_authorized_version_ids(
+        active_clearance_levels(),
+        include_historical=True,
+        document_ids=scope_to_targets(None),
+    )
+    if document_version_id not in allowed:
+        return None
+
     sql = """
         SELECT parent_id, section_title, content, page_number, token_count, metadata
         FROM document_parent_chunks
@@ -667,18 +678,6 @@ async def fetch_document_content_tool(document_ref: str) -> str:
         truncated_note = f"\n\n[Note: Document truncated to first {MAX_FETCH_DOC_CHARS} characters.]"
 
     return f"## Document Title: {title}\n\nContent:\n{text}{truncated_note}"
-
-
-#for database searching
-@tool("search_database", description="Search database records.")
-async def search_database_tool(query:str, limit: int=10)->str:
-    return (f"found {limit} results for {query}")
-
-
-#for web searching
-@tool("search_web", description="Search the web.")
-async def search_on_web(query: str, results: int = 10)->str:
-    return f"Results for: {query}"
 
 
 async def vector_search_users(

@@ -1,7 +1,8 @@
 import asyncio
-from agents.graph import app as agent_app
 
 async def main():
+    from agents.graph import app as agent_app
+
     # Test 1: Testing Researcher ReAct Agent
     print("\n--- TEST 1: RESEARCH QUERY ---")
     query_1 = {"question": "Find any memorandum or circular regarding real property tax"}
