@@ -4,7 +4,6 @@ from datetime import datetime
 from core.security import get_password_hash, create_access_token
 from api.models.users import Users, SystemRole
 from api.models.enums.user import AccountStatus
-from main import app
 from core.dependencies import get_db
 from test.session_helpers import TEST_SID, active_session
 
@@ -138,12 +137,18 @@ class MockAsyncSession:
 async def override_get_db():
     yield MockAsyncSession()
 
-app.dependency_overrides[get_db] = override_get_db
+@pytest.fixture
+async def app(monkeypatch):
+    # LangGraph's async checkpointer needs a running loop during import.
+    from main import app
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
+    return app
 
 
 # Test: Create user successfully as superuser
 @pytest.mark.anyio
-async def test_user_create_success():
+async def test_user_create_success(app):
     mock_db_state["duplicate_found"] = False
     admin_token = create_access_token(data={"sub": "admin"}, session_id=TEST_SID)
 
@@ -164,7 +169,7 @@ async def test_user_create_success():
 
 # Test: Unauthorized when non-superuser tries to create user
 @pytest.mark.anyio
-async def test_user_create_unauthorized():
+async def test_user_create_unauthorized(app):
     mock_db_state["duplicate_found"] = False
     user_token = create_access_token(data={"sub": "juan"}, session_id=TEST_SID)
 
@@ -182,7 +187,7 @@ async def test_user_create_unauthorized():
 
 # Test: Bad Request when username or email already exists
 @pytest.mark.anyio
-async def test_user_create_duplicate():
+async def test_user_create_duplicate(app):
     mock_db_state["duplicate_found"] = True
     admin_token = create_access_token(data={"sub": "admin"}, session_id=TEST_SID)
 
@@ -200,7 +205,7 @@ async def test_user_create_duplicate():
 
 # Test: Get users list as superuser
 @pytest.mark.anyio
-async def test_get_users_list_success():
+async def test_get_users_list_success(app):
     admin_token = create_access_token(data={"sub": "admin"}, session_id=TEST_SID)
 
     transport = ASGITransport(app=app)
@@ -218,7 +223,7 @@ async def test_get_users_list_success():
 
 # Test: Get users list fails for non-superuser
 @pytest.mark.anyio
-async def test_get_users_list_unauthorized():
+async def test_get_users_list_unauthorized(app):
     user_token = create_access_token(data={"sub": "juan"}, session_id=TEST_SID)
 
     transport = ASGITransport(app=app)

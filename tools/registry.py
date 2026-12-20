@@ -1,5 +1,7 @@
 from typing import List, Optional
 from langchain_core.tools import BaseTool
+from core.configurations import app_settings
+from tools.mcp_client import remote_tool
 
 
 #research and document tools
@@ -21,16 +23,9 @@ from tools.archiving.archive_tools import ARCHIVE_TOOLS
 from tools.records.lookup import RECORDS_TOOLS
 
 #reporting tools
-from tools.reporting.reporting_tools import archive_activity_summary_tool, review_queue_status_tool, list_attention_items_tool
-
-#reporting tool
 from tools.reporting.reporting_tools import REPORTING_TOOLS
 
-#researcher tool
-from tools.researcher.search import RESEARCH_SEARCH_TOOLS
-
-
-RESEARCH_TOOLS: List[BaseTool] = [
+LOCAL_RESEARCH_TOOLS: List[BaseTool] = [
     lookup_reference_tool,
     find_documents_tool,
     search_documents,
@@ -38,26 +33,24 @@ RESEARCH_TOOLS: List[BaseTool] = [
     fetch_parent_context_tool,
 ]
 
+def select_archive_tools(tools: list[BaseTool], override: str | None) -> list[BaseTool]:
+    if (override or app_settings.TOOLS_SOURCE) == "mcp":
+        return [remote_tool(tool) for tool in tools]
+    return list(tools)
+
+
+RESEARCH_TOOLS = select_archive_tools(LOCAL_RESEARCH_TOOLS, app_settings.RESEARCHER_TOOLS_SOURCE)
 DOC_ANALYSIS_TOOLS: List[BaseTool] = [
-    fetch_document_content_tool,
-    fetch_parent_context_tool,
+    *select_archive_tools(
+        [fetch_document_content_tool, fetch_parent_context_tool], app_settings.DOC_ANALYSIS_TOOLS_SOURCE
+    ),
     compare_document_tool,
     detect_duplicates_tool,
 ]
 
-REPORTING_TOOLS:List[BaseTool] = [
-    archive_activity_summary_tool,
-    review_queue_status_tool,
-    list_attention_items_tool,
-]
-
-# ARCHIVE_TOOLS: List[BaseTool]= []
-
-
 ALL_TOOLS: List[BaseTool] = list({
     t.name: t for t in [
         *RESEARCH_TOOLS, 
-        *RESEARCH_SEARCH_TOOLS,
         *DOC_ANALYSIS_TOOLS, 
         *ARCHIVE_TOOLS, 
         *RECORDS_TOOLS,

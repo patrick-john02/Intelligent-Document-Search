@@ -1,3 +1,4 @@
+from typing import Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from dotenv import load_dotenv 
 # from langchain_ollama.chat_models import ChatOllama
@@ -10,6 +11,12 @@ import os
 load_dotenv()
 
 class AppSettings(BaseSettings):
+    TOOLS_SOURCE: Literal["local", "mcp"] = "local"
+    RESEARCHER_TOOLS_SOURCE: Literal["local", "mcp"] | None = None
+    DOC_ANALYSIS_TOOLS_SOURCE: Literal["local", "mcp"] | None = None
+    MCP_URL: str = "http://127.0.0.1:8001/mcp"
+    MCP_PRIVATE_KEY_FILE: str | None = None
+    MCP_ISSUER: str = "ids"
     DATABASE_URL: str
     CORS_ORIGINS: str
     POSTGRES_USER: str
