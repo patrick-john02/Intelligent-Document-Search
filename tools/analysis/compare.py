@@ -7,9 +7,18 @@ from typing import(
 from langchain_core.prompts import ChatPromptTemplate
 
 
-from tools.analysis.fetch import resolve_document_content
+from tools.analysis.fetch import resolve_document_content as local_document_content
+from tools.mcp_client import comparison_input
+from tools.documents.search import SEARCH_UNAVAILABLE_MESSAGE
 from rag.dedup import default_duplicate_detector
-from core.configurations import chat_model
+from core.configurations import app_settings, chat_model
+
+
+async def resolve_document_content(reference: str) -> tuple[str, str]:
+    source = app_settings.DOC_ANALYSIS_TOOLS_SOURCE or app_settings.TOOLS_SOURCE
+    if source == "mcp":
+        return await comparison_input(reference)
+    return await local_document_content(reference)
 
 class DocumentComparison(BaseModel):
     summary: str = Field(
@@ -129,8 +138,11 @@ class CompareDocumentsInput(BaseModel):
     
 @tool("compare_documents", description="Compare two documents to identify similarities, differences, and unique points.", args_schema=CompareDocumentsInput)
 async def compare_document_tool(current_doc: str, doc_compare: str, query: str = "Compare these documents.") -> str:
-    title_a, text_a = await resolve_document_content(current_doc)
-    title_b, text_b = await resolve_document_content(doc_compare)
+    try:
+        title_a, text_a = await resolve_document_content(current_doc)
+        title_b, text_b = await resolve_document_content(doc_compare)
+    except Exception:
+        return SEARCH_UNAVAILABLE_MESSAGE
 
     if not text_a.strip() or not text_b.strip():
         return "Unable to perform comparison: One or both documents could not be found or have no readable text."

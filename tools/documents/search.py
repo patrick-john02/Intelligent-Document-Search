@@ -518,7 +518,7 @@ class SearchDocumentsInput(BaseModel):
     )
     expand_parents: bool = Field(
         default=True,
-        description="Include enclosing parent section (~1,200 tokens each). Default is False to stay concise; prefer fetch_parent_context on the single best hit."
+        description="Include enclosing parent section (~1,200 tokens each). Defaults to True. Set False for concise excerpts."
     )
     document_ids: Optional[List[int]] = Field(
         default=None,
@@ -562,7 +562,7 @@ async def search_document_tool(
     query: str,
     top_k: int = 4,
     include_historical: bool = False,
-    expand_parents: bool = False,
+    expand_parents: bool = True,
     document_ids: Optional[List[int]] = None,
     doc_type: Optional[str] = None,
     year: Optional[int] = None,

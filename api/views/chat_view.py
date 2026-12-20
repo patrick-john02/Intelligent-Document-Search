@@ -15,6 +15,7 @@ from langchain_core.callbacks import get_usage_metadata_callback
 from langgraph.errors import GraphRecursionError
 
 from tools.access.permissions import get_user_clearance_levels, clearance_filter, current_allowed_clearance, current_target_doc_ids
+from tools.mcp_client import current_mcp_subject
 from api.models.document import DocumentModel, DocumentVersion
 
 from fastapi.responses import StreamingResponse
@@ -607,6 +608,7 @@ async def talk_to_ai(
     conversation, user_message, initial_state, config, allowed_levels = await _prepare_turn(payload, db, current_user)
 
     token = current_allowed_clearance.set(allowed_levels)
+    subject_token = current_mcp_subject.set(str(initial_state["user_id"]))
     target_token = current_target_doc_ids.set(initial_state["target_ids"] or None)   # @-targets enforced in tools
     sources: list[dict] = []
     citation_sources: list[dict] = []
@@ -636,6 +638,7 @@ async def talk_to_ai(
         logger.exception("[Chat] Agent failed (conversation_id=%s)", conversation.id)
         ai_content = "Sorry, I couldn't process that request right now. Please try again in a moment."
     finally:
+        current_mcp_subject.reset(subject_token)
         current_target_doc_ids.reset(target_token)
         current_allowed_clearance.reset(token)
 
@@ -675,6 +678,7 @@ async def talk_to_ai_stream(
 
     async def event_stream():
         token = current_allowed_clearance.set(allowed_levels)
+        subject_token = current_mcp_subject.set(str(initial_state["user_id"]))
         target_token = current_target_doc_ids.set(initial_state["target_ids"] or None)   # @-targets enforced in tools
         final_text, streamed_text, sources, usage_cb = "", "", [], None
         citation_sources: list[dict] = []
@@ -732,6 +736,7 @@ async def talk_to_ai_stream(
         finally:
             # Runs on success, error AND interruption (client closed the page / pressed Stop).
             try:
+                current_mcp_subject.reset(subject_token)
                 current_target_doc_ids.reset(target_token)
                 current_allowed_clearance.reset(token)
             except ValueError:
