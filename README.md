@@ -116,14 +116,22 @@ Ensure Ollama is running at `http://localhost:11434`. The PostgreSQL container e
 
 ### 5. Apply migrations and seed development data
 
+On a **fresh** database, initialize the LangChain tables between the two Alembic
+steps below. Existing installations with both PGVector tables can skip the
+first two commands and start at `upgrade head`. See the
+[MCP database contract](deployment/database/README.md) for prerequisites,
+read-only role setup, model verification and rollback.
+
 ```powershell
+uv run alembic upgrade ab32cd620ad7
+uv run python -c "import asyncio; from core.dependencies import vector_store; asyncio.run(vector_store.acreate_collection())"
 uv run alembic upgrade head
 uv run alembic current
 $env:PYTHONUTF8 = "1"
 uv run python seed.py
 ```
 
-The repository already contains Alembic configuration and migrations. Use `upgrade head` for setup; create new migrations only when changing the schema.
+The repository already contains Alembic configuration and migrations. Create new migrations only when changing the schema.
 
 `seed.py` creates roles, categories, statuses, and starter users. It also resets matching users' passwords and roles, so use it for development data.
 
