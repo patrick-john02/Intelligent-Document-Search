@@ -24,7 +24,9 @@ GRANT SELECT ON
     mcp_contract.v1_chunks,
     mcp_contract.v1_parent_chunks,
     mcp_contract.v1_embedding_model,
-    mcp_contract.v1_chunk_embeddings
+    mcp_contract.v1_chunk_embeddings,
+    mcp_contract.v1_duplicate_inputs,
+    mcp_contract.v1_exact_duplicate_pairs
 TO docintel_mcp_ro;
 
 -- REVOKE cannot override access via PUBLIC, ownership or column grants.
@@ -44,7 +46,8 @@ BEGIN
                   OR (has_any_column_privilege(reader, c.oid, 'SELECT')
                       AND NOT (n.nspname = 'mcp_contract' AND c.relkind = 'v'
                                AND c.relname IN ('v1_document_versions', 'v1_chunks',
-                                   'v1_parent_chunks', 'v1_embedding_model', 'v1_chunk_embeddings'))))
+                                   'v1_parent_chunks', 'v1_embedding_model', 'v1_chunk_embeddings',
+                                   'v1_duplicate_inputs', 'v1_exact_duplicate_pairs'))))
        ) OR EXISTS (
            SELECT FROM pg_sequence s JOIN pg_class c ON c.oid = s.seqrelid
            JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -55,3 +58,4 @@ BEGIN
     END IF;
 END $$;
 COMMIT;
+    
