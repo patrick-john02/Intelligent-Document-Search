@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import ValidationError
 from sqlalchemy import (
     ColumnElement, String, and_, case, cast, delete, exists, false, func, literal,
-    or_, select, true, union_all, update,
+    or_, select, union_all, update,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,7 +21,6 @@ from api.models.document import (
     DocumentTagAssignments,
     DocumentVersion,
 )
-from api.models.enums.docs import ClearanceLevel
 from api.models.saved_search import SAVED_SEARCH_NAME_CONSTRAINT, SavedSearch
 from api.models.users import Users
 from api.schema.search_schema import (
@@ -42,13 +41,8 @@ from api.schema.search_schema import (
     SearchTag,
 )
 from core.dependencies import get_db
-from core.security import get_current_active_user, get_user_permissions
-from tools.access.permissions import (
-    READ_ALL_DOCUMENTS,
-    READ_PUBLIC_DOCUMENTS,
-    has_permission,
-    visible_document_filters,
-)
+from core.security import get_current_active_user
+from tools.access.permissions import readable_documents_filter
 
 
 router = APIRouter(prefix="/search", tags=["Document Search"])
@@ -66,19 +60,6 @@ _EXCERPT_EDGE_CHARS = " \t\r\n\v\f\u00a0·"
 Database = Annotated[AsyncSession, Depends(get_db)]
 ActiveUser = Annotated[Users, Depends(get_current_active_user)]
 ResourceId = Annotated[int, Path(gt=0)]
-
-
-def _source_visibility(user: Users) -> ColumnElement[bool]:
-    """Apply the shared clearance policy to every search surface."""
-    permissions = get_user_permissions(user)
-    owner = DocumentModel.created_by_id == user.id
-    public = (
-        DocumentModel.clearance_level == ClearanceLevel.PUBLIC
-        if has_permission(permissions, READ_PUBLIC_DOCUMENTS)
-        else false()
-    )
-    grant = true() if has_permission(permissions, READ_ALL_DOCUMENTS) else or_(owner, public)
-    return and_(*visible_document_filters(user), grant)
 
 
 def _eligible_documents(
@@ -132,7 +113,7 @@ def _eligible_documents(
             ),
         )
         .join(DocumentCategory, DocumentCategory.id == DocumentModel.document_category_id)
-        .where(_source_visibility(user))
+        .where(readable_documents_filter(user))
         .distinct(DocumentModel.id)
         .order_by(
             DocumentModel.id,

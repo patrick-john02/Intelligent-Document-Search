@@ -3,24 +3,134 @@ from api.models.enums.docs import ClearanceLevel, CLEARANCE_ORDER, get_subordina
 
 
 from contextvars import ContextVar
+from dataclasses import dataclass
+import logging
 from typing import Optional, List
-from sqlalchemy import ColumnElement, String, cast, func, true
+from fastapi import HTTPException
+from sqlalchemy import ColumnElement, String, and_, cast, false, func, or_, true
 from api.models.document import DocumentModel
+from core.security import get_user_permissions
 
 READ_ALL_DOCUMENTS = "documents:read_all"
 READ_PUBLIC_DOCUMENTS = "documents:read_public"
+WRITE_DOCUMENTS = "documents:write"
+MANAGE_CATEGORIES = "categories:write"
+RECORDS_NAMESPACES = ("documents:", "document:", "documents.", "document.", "categories:", "clearance:", "chat:")
 _PERMISSION_ALIASES = {
     READ_ALL_DOCUMENTS: {"documents.read_all", "document.read_all", "document:read_all"},
     READ_PUBLIC_DOCUMENTS: {"document:read_public", "documents.read_public"},
+    WRITE_DOCUMENTS: {"document:write", "documents.write", "document.write"},
 }
+logger = logging.getLogger(__name__)
 
 
 def has_permission(granted: set[str], permission: str) -> bool:
     return (
-        "*" in granted
+        ("*" in granted and not permission.startswith(RECORDS_NAMESPACES))
         or permission in granted
         or not granted.isdisjoint(_PERMISSION_ALIASES.get(permission, ()))
     )
+
+
+@dataclass(frozen=True)
+class AccessPrincipal:
+    user_id: int
+    levels: tuple[str, ...]
+    read_all: bool
+    read_public: bool
+
+
+current_access_principal: ContextVar[AccessPrincipal | None] = ContextVar(
+    "current_access_principal", default=None
+)
+
+
+def principal_for(user: Users) -> AccessPrincipal:
+    permissions = get_user_permissions(user)
+    return AccessPrincipal(
+        user_id=user.id,
+        levels=tuple(get_user_clearance_levels(user)),
+        read_all=has_permission(permissions, READ_ALL_DOCUMENTS),
+        read_public=has_permission(permissions, READ_PUBLIC_DOCUMENTS),
+    )
+
+
+def _document_grant(principal: AccessPrincipal) -> ColumnElement[bool]:
+    if principal.read_all:
+        return true()
+    owner = DocumentModel.created_by_id == principal.user_id
+    if principal.read_public:
+        return or_(owner, DocumentModel.clearance_level == ClearanceLevel.PUBLIC)
+    return owner
+
+
+def principal_document_filter(principal: AccessPrincipal) -> ColumnElement[bool]:
+    return and_(
+        DocumentModel.is_deleted.is_(False),
+        func.lower(cast(DocumentModel.clearance_level, String)).in_(principal.levels),
+        _document_grant(principal),
+    )
+
+
+def readable_documents_filter(user: Users) -> ColumnElement[bool]:
+    return principal_document_filter(principal_for(user))
+
+
+def active_document_filter() -> ColumnElement[bool]:
+    principal = current_access_principal.get()
+    return principal_document_filter(principal) if principal is not None else false()
+
+
+def principal_sql_clause(principal: AccessPrincipal) -> tuple[str, dict[str, object]]:
+    """Return a bound predicate for the retrieval resolver's documents alias, d."""
+    return (
+        """d.is_deleted IS FALSE AND lower(d.clearance_level::text) = ANY(:access_levels)
+        AND (:access_read_all OR d.created_by_id = :access_user_id
+             OR (:access_read_public AND lower(d.clearance_level::text) = 'public'))""",
+        {
+            "access_levels": list(principal.levels),
+            "access_read_all": principal.read_all,
+            "access_read_public": principal.read_public,
+            "access_user_id": principal.user_id,
+        },
+    )
+
+
+def vault_document_filter(user: Users) -> ColumnElement[bool]:
+    principal = principal_for(user)
+    return and_(
+        DocumentModel.is_deleted.is_(True),
+        func.lower(cast(DocumentModel.clearance_level, String)).in_(principal.levels),
+        _document_grant(principal),
+    )
+
+
+def clearance_rank(level: ClearanceLevel | str) -> int:
+    return CLEARANCE_ORDER[ClearanceLevel(level).value]
+
+
+def user_can_access_clearance(user: Users, level: ClearanceLevel | str) -> bool:
+    return level in get_user_clearance_levels(user)
+
+
+def can_manage_document(user: Users, document: DocumentModel) -> bool:
+    return user_can_access_clearance(user, document.clearance_level) and (
+        document.created_by_id == user.id or has_permission(get_user_permissions(user), WRITE_DOCUMENTS)
+    )
+
+
+def authorize_clearance_change(user: Users, document: DocumentModel, target: ClearanceLevel) -> None:
+    if document.clearance_level != target:
+        logger.warning(
+            "Document clearance change refused",
+            extra={
+                "user_id": user.id,
+                "document_id": document.id,
+                "existing_clearance": document.clearance_level,
+                "requested_clearance": target,
+            },
+        )
+        raise HTTPException(status_code=403, detail="Document clearance changes are currently restricted.")
 
 current_allowed_clearance: ContextVar[Optional[List[str]]] = ContextVar("current_allowed_clearance", default=None)
 
@@ -88,7 +198,7 @@ def archive_review_document_filters(
     user: Users, permissions: set[str]
 ) -> list[ColumnElement[bool]]:
     filters = visible_document_filters(user)
-    if not permissions.intersection({"*", "document:write"}):
+    if not has_permission(permissions, WRITE_DOCUMENTS):
         filters.append(DocumentModel.created_by_id == user.id)
     return filters
 
