@@ -1,6 +1,6 @@
 # Documents Module — Audit & Implementation Plan
 
-- **Revision:** 4.3 (2026-12-28)
+- **Revision:** 4.4 (2026-12-28)
 - **Defect-reproduction baseline:** `5a81ecb`
 - **Implementation baseline:** `ad6e1db` (PR #10)
 - **Status:**
@@ -32,6 +32,13 @@
   - **D27** registered: archive-proposal disclosure. The requested ID "D26" was already assigned to legacy chat exposure in R4, so the next free ID is used.
   - **P0.14** added: read-time archive-proposal containment (ADR-DOC-14). No other approved decision is changed.
 - **R4.3.** Accepted PR #10 history and the delivered P0.1 implementation, updated the implementation baseline and working-tree gate, prioritized closing the permission-alias exposure, and added a deployment permission audit.
+
+- **R4.4.** Approved the F6 conversation-list response fix and the assertion changes for reconciliation findings #2-#5 only. The search compilation fixture repair is setup-only. P0.12 must eager-load the uploader's system role and role permissions.
+  - Maintain a mandatory, function-level security inventory with minimum case counts. Removing entries or lowering minimums requires an approved decision.
+  - Test enforcement for missing database settings, mandatory skips, missing or deselected cases, xfail/xpass, and allowed optional skips.
+  - Local database skips and local R3-R5 commits are allowed. Merging into main requires an operational mandatory CI check that passes with the committed inventory and no skipped mandatory security tests. The separate deployment gate in A8, including the role_permissions audit in step 1a, is unchanged.
+  - Backend owns pytest configuration, markers, hooks, the inventory and application tests. DevOps owns CI workflows, disposable PostgreSQL provisioning and infrastructure documentation. Work can proceed concurrently in isolated worktrees.
+  - Push, merge, deployment and branch-protection changes each require separate authorization.
 
 > Facts were verified against source on the baseline. **UNVERIFIED** marks items outside this repo. Code-level detail lives in Part B.
 
@@ -424,7 +431,7 @@ There is no superuser exception and no undocumented DB bypass. Exceptional chang
 - No new dependencies, no migrations, no unrelated refactoring, no new features beyond the containment responses defined here.
 - **No UI changes except the Part B2 exception**, which the Frontend Engineer implements.
 - Agent and retrieval changes are limited to applying the shared principal and filter.
-- Existing tests may change **setup** (principal, explicit grants). The **only** assertion change permitted is the superuser row in `test_search_api.py` (ADR-DOC-10).
+- Existing tests may change **setup** (principal, explicit grants). Approved assertion changes are the superuser row in `test_search_api.py` (ADR-DOC-10) and the R4.4 reconciliation findings #2-#5. Preserve or strengthen their coverage.
 - Code snippets in reviews ≤15 lines (AGENTS.md).
 
 **Stop rule:** escalate to the Architect before continuing if any of these happens:
@@ -513,7 +520,7 @@ There is no superuser exception and no undocumented DB bypass. Exceptional chang
 **P0.12 Access hotfix across surfaces** (D23, D24, RR2; ADR-DOC-12)
 - **Principal boundaries:**
   - `chat_view` `/talk` and `/talk/stream`: set and reset `current_access_principal` alongside the existing ContextVars.
-  - `agents/archiving_agent/runner.py`: the uploader principal, via a new `get_uploader_principal` next to `get_uploader_clearance` in `rag/archive_store.py`. A missing or inactive uploader → no principal.
+  - `agents/archiving_agent/runner.py`: the uploader principal, via a new `get_uploader_principal` next to `get_uploader_clearance` in `rag/archive_store.py`. Eager-load the uploader's system role and role permissions before deriving grants. A missing or inactive uploader → no principal.
   - Assert `current_allowed_clearance == principal.levels` at each boundary.
 - **Resolver:** `resolve_authorized_version_ids` adds `principal_sql_clause`; `[]` when no principal is set.
 - **ORM tools:** replace no-argument `clearance_filter()` with `active_document_filter()` in `tools/analysis/fetch.py`, `tools/records/lookup.py`, `tools/reporting/reporting_tools.py`, `tools/analysis/detect_duplicates.py` and `agents/nodes.py:_load_targets`.
