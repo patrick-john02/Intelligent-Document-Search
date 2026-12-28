@@ -8,23 +8,19 @@ from rag.classification.store import confirm_classification
 from tools.access.permissions import (
     WRITE_DOCUMENTS, authorize_clearance_change, can_manage_document,
     clearance_filter, get_user_clearance_levels, has_permission, readable_documents_filter,
-    vault_document_filter,
+    user_can_access_clearance, vault_document_filter,
 )
 from rag.pipeline import reindex_from_checkpoint
 from fastapi_pagination import Page, add_pagination, paginate
 from sqlalchemy import select, func, update
-from fastapi.concurrency import run_in_threadpool
 from rag.pipeline import start_ingestion_pipeline
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import selectinload
 from datetime import datetime, date
-from dotenv import load_dotenv
 from zoneinfo import ZoneInfo
 from typing import Annotated
 from pathlib import Path
-import hashlib
-import os
 
 
 #models
@@ -45,16 +41,14 @@ from core.dependencies import Deps
 
 
 #dependency
-from core.dependencies import get_db, get_deps
+from core.configurations import app_settings
+from core.dependencies import get_db
+from core.file_storage import discard, resolve_extension, sanitize_display_name, save_upload
 
 #security
 from core.security import(
     get_current_active_user, get_user_permissions
 )
-
-load_dotenv()
-
-document_path = Path(os.getenv("DOCUMENT_PATH", "./documents/"))
 
 manila_tz = ZoneInfo("Asia/Manila")
 
@@ -66,11 +60,8 @@ add_pagination(router)
 class ClassificationConfirm(BaseModel):
     label: str
 
-STORAGE_DIRECTORY = Path(os.getenv("DOCUMENT_PATH", "./documents"))
-ALLOWED_EXTENSIONS = {
-    'pdf', 'doc', 'docx', 'ppt', 'xlsx', 'xls', 'txt', 'csv',
-    'png', 'jpg', 'jpeg', 'webp', 'tiff', 'bmp'
-}
+STORAGE_DIRECTORY = Path(app_settings.DOCUMENT_PATH)
+
 
 #fetch all documents
 @router.get("/all",status_code=status.HTTP_200_OK, response_model=list[DocumentSchema])
@@ -293,7 +284,6 @@ async def delete_document(
 #upload a document
 @router.post("/upload", status_code=status.HTTP_201_CREATED, response_model=DocumentUploadResponseSchema)
 async def created_document_file(
-    # background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     title: str = Form(...),
     department_order: str = Form(...),
@@ -306,197 +296,119 @@ async def created_document_file(
 ):
     
     
-    filename = file.filename
-    extension = filename.lower().split(".")[-1]
-    if extension not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid Format {extension} is no allowed only {ALLOWED_EXTENSIONS}"
-        )
-    
-    
-    #validate category exists before saving anything
-    category = await db.get(DocumentCategory, document_category_id)
-    if not category:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid document_category_id {document_category_id}: category does not exist"
-        )
-    
-    #read bytes
-    file_bytes = await file.read()
-    file_size = len(file_bytes)
-    checksum = hashlib.sha256(file_bytes).hexdigest()
-    
-    #save file through async
-    save_path = STORAGE_DIRECTORY / extension / checksum
-    save_path.mkdir(parents=True, exist_ok=True)
-    final_file_path = save_path / filename
-    
-    # async with aiofiles.open(final_file_path, "wb") as f:
-    #     await f.write(file_bytes)
-    
-    def write_file():
-        with open(final_file_path, "wb") as f:
-            f.write(file_bytes)
-        
-    #metadata of the document
-    document = DocumentModel(
-        title=title,
-        department_order=department_order,
-        series_years=series_years,
-        physical_shelf_location=physical_shelf_locations,
-        document_category_id=document_category_id,
-        clearance_level=clearance_level,
-        created_by_id=current_user.id,
-        created_at=datetime.now(manila_tz).replace(tzinfo=None)
-    )
-    
-    db.add(document)
-    await db.flush()
-    
-    document_version = DocumentVersion(
-        document_id=document.id,
-        storage_path=str(final_file_path),
-        file_name=filename,
-        file_extension=extension,
-        mime_type=file.content_type,
-        file_size=file_size,
-        checksum=checksum,
-        version_number=1,
-        status="uploaded",
-        uploaded_by_id=current_user.id,
-        
-    )
-    
-    
-    
-    await run_in_threadpool(write_file)
-    db.add(document_version)
-    await db.flush()
-    version_id = document_version.id
-    await db.commit()
-    await db.refresh(document)
-    
-    # background_tasks.add_task(
-    #     process_uploaded_file,
-    #     document_version.id,
-    #     filename,
-    #     str(final_file_path),
-    # )
+    filename = sanitize_display_name(file.filename)
+    extension = resolve_extension(filename)
+    if await db.get(DocumentCategory, document_category_id) is None:
+        raise HTTPException(status_code=422, detail="Invalid document_category_id")
+    if not user_can_access_clearance(current_user, clearance_level):
+        raise HTTPException(status_code=403, detail="Upload clearance exceeds your clearance")
 
-    start_ingestion_pipeline(
-        document_version_id=version_id, # use document_version.id in upload_new_version
-        file_name=filename,
-        file_path=str(final_file_path)
-    )
-    
-    
-    return{
-        "id": document.id,
+    stored = await save_upload(file, STORAGE_DIRECTORY, extension, app_settings.MAX_UPLOAD_BYTES)
+    try:
+        document = DocumentModel(
+            title=title,
+            department_order=department_order,
+            series_years=series_years,
+            physical_shelf_location=physical_shelf_locations,
+            document_category_id=document_category_id,
+            clearance_level=clearance_level,
+            created_by_id=current_user.id,
+            created_at=datetime.now(manila_tz).replace(tzinfo=None),
+        )
+        db.add(document)
+        await db.flush()
+        document_id = document.id
+        version = DocumentVersion(
+            document_id=document_id,
+            storage_path=str(stored.path),
+            file_name=filename,
+            file_extension=extension,
+            mime_type=file.content_type or "application/octet-stream",
+            file_size=stored.size,
+            checksum=stored.checksum,
+            version_number=1,
+            status="uploaded",
+            uploaded_by_id=current_user.id,
+        )
+        db.add(version)
+        await db.flush()
+        version_id = version.id
+        await db.commit()
+    except BaseException:
+        try:
+            await db.rollback()
+        finally:
+            await discard(stored.path)
+        raise
+
+    start_ingestion_pipeline(document_version_id=version_id, file_name=filename, file_path=str(stored.path))
+    return {
+        "id": document_id,
         "filename": filename,
-        "checksum": checksum,
+        "checksum": stored.checksum,
         "status": "uploaded",
         "version_id": version_id,
     }
 
-    
-    
-    
-    
-#upload a document version
+
 @router.post("/{document_id}/new-version", status_code=status.HTTP_201_CREATED, response_model=DocumentVersionSchema)
 async def upload_new_version(
     document_id: int,
-    # background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
-    db:AsyncSession=Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: Users = Depends(get_current_active_user),
-    
 ):
-    filename = file.filename
-    extension = filename.lower().split(".")[-1]
-    if extension not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid Format {extension} is no allowed only {ALLOWED_EXTENSIONS}"
+    query = (
+        select(DocumentModel)
+        .where(DocumentModel.id == document_id, readable_documents_filter(current_user))
+        .with_for_update(of=DocumentModel)
+    )
+    document = (await db.execute(query)).scalar_one_or_none()
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if not can_manage_document(current_user, document):
+        raise HTTPException(status_code=403, detail="You do not have permission to version this document")
+
+    filename = sanitize_display_name(file.filename)
+    extension = resolve_extension(filename)
+    latest_version = await db.scalar(
+        select(func.max(DocumentVersion.version_number)).where(DocumentVersion.document_id == document_id)
+    )
+    stored = await save_upload(file, STORAGE_DIRECTORY, extension, app_settings.MAX_UPLOAD_BYTES)
+    try:
+        await db.execute(
+            update(DocumentVersion)
+            .where(DocumentVersion.document_id == document_id, DocumentVersion.is_current.is_(True))
+            .values(is_current=False)
         )
-    
-    
-    #read bytes
-    file_bytes = await file.read()
-    file_size = len(file_bytes)
-    checksum = hashlib.sha256(file_bytes).hexdigest()
-    now_utc = datetime.now(manila_tz).replace(tzinfo=None)
+        document.updated_at = datetime.now(manila_tz).replace(tzinfo=None)
+        version = DocumentVersion(
+            document_id=document_id,
+            storage_path=str(stored.path),
+            file_name=filename,
+            file_extension=extension,
+            mime_type=file.content_type or "application/octet-stream",
+            file_size=stored.size,
+            checksum=stored.checksum,
+            version_number=(latest_version or 0) + 1,
+            is_current=True,
+            status="uploaded",
+            uploaded_by_id=current_user.id,
+        )
+        db.add(version)
+        await db.flush()
+        version_id = version.id
+        await db.refresh(version, ["uploaded_by"])
+        await db.commit()
+    except BaseException:
+        try:
+            await db.rollback()
+        finally:
+            await discard(stored.path)
+        raise
 
-    versioning = select(func.max(DocumentVersion.version_number)).where(
-        DocumentVersion.document_id == document_id
-    )
-    
-    latest_version = await db.scalar(versioning)
-    version_number = (latest_version or 0) + 1 
-
-    
-    #save file through async
-    save_path = STORAGE_DIRECTORY / extension / checksum
-    save_path.mkdir(parents=True, exist_ok=True)
-    final_file_path = save_path / f"v{version_number}_{filename}"
-    
-    
-    def write_file():
-        with open(final_file_path, "wb") as f:
-            f.write(file_bytes)
-        
-    
-    document_version = DocumentVersion(
-        document_id=document_id,
-        storage_path=str(final_file_path),
-        file_name=filename,
-        file_extension=extension,
-        mime_type=file.content_type,
-        file_size=file_size,
-        checksum=checksum,
-        version_number=version_number,
-        status="uploaded",
-        uploaded_by_id=current_user.id,
-    )
-
-    document = await db.get(DocumentModel, document_id)
-    if document:
-        document.updated_at = now_utc
-    else:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document Not Found!")
-
-    await db.execute(
-        update(DocumentVersion)
-        .where(DocumentVersion.document_id == document_id)
-        .values(is_current=False)
-    )
-    
-    await run_in_threadpool(write_file)
-    db.add(document_version)
-    db.add(document)
-    await db.commit()
-    
-    # background_tasks.add_task(
-    #     process_uploaded_file,
-    #     document_version.id,
-    #     filename,
-    #     str(final_file_path),
-    # )
-
-    start_ingestion_pipeline(
-        document_version_id=document_version.id,
-        file_name=filename,
-        file_path=str(final_file_path)
-    )
-    
-    return{
-        "id": document_version.id,
-        "document": document,
-        "filename": filename,
-        "checksum": checksum,
-        "version_number": version_number
-    }
-
+    start_ingestion_pipeline(document_version_id=version_id, file_name=filename, file_path=str(stored.path))
+    return version
 
 
 #RETRIEVE (restore a soft-deleted document)

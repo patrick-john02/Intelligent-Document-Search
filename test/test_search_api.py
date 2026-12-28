@@ -92,6 +92,12 @@ async def _seed(db):
             confidence_score=confidence, created_at=NOW,
         )
 
+    # API writes after synthetic rows must start above the manually inserted identifiers.
+    for table in ("documents", "document_version", "document_category"):
+        await db.execute(text(
+            f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), (SELECT max(id) FROM {table}))"
+        ))
+
 
 @pytest.fixture
 async def postgres():

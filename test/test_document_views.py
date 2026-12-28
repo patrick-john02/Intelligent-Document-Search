@@ -152,7 +152,7 @@ async def document_api(postgres):  # noqa: F811
     app = FastAPI()
     app.include_router(document_views.router, prefix="/api")
     app.include_router(category_views.router, prefix="/api")
-    sessions = async_sessionmaker(postgres)
+    sessions = async_sessionmaker(postgres, expire_on_commit=False)
     user = make_user()
 
     async def get_db():
@@ -339,3 +339,99 @@ async def test_document_versions_do_not_expose_server_paths(document_api):
     versions = response.json()["versions"]
     assert versions
     assert all("storage_path" not in version for version in versions)
+
+
+@pytest.mark.security_db
+async def test_upload_validates_category_type_and_clearance_before_writing(document_api, tmp_path, monkeypatch):
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    client, _, sessions = document_api
+    dispatch = Mock()
+    monkeypatch.setattr(document_views, "start_ingestion_pipeline", dispatch)
+    monkeypatch.setattr(document_views, "STORAGE_DIRECTORY", tmp_path)
+    metadata = {
+        "title": "Synthetic", "department_order": "REF", "series_years": "2024-01-01",
+        "physical_shelf_locations": "A", "document_category_id": 1, "clearance_level": "internal",
+    }
+    for filename, overrides, expected in [
+        ("no-type", {}, 415),
+        ("record.pdf", {"document_category_id": 999}, 422),
+        ("record.pdf", {"clearance_level": "secret"}, 403),
+    ]:
+        response = await client.post(
+            f"{PREFIX}/upload", data=metadata | overrides, files={"file": (filename, b"synthetic")},
+        )
+        assert response.status_code == expected
+        assert not any(path.is_file() for path in tmp_path.rglob("*"))
+    dispatch.assert_not_called()
+    response = await client.post(
+        f"{PREFIX}/upload", data=metadata, files={"file": ("display.pdf", b"synthetic", "application/pdf")},
+    )
+    assert response.status_code == 201, response.text
+    dispatch.assert_called_once()
+    async with sessions() as db:
+        from api.models.document import DocumentVersion
+        data = response.json()
+        record = await db.get(DocumentModel, data["id"])
+        version = await db.get(DocumentVersion, data["version_id"])
+        assert record.clearance_level == ClearanceLevel.INTERNAL
+        assert version.file_name == "display.pdf"
+        path = Path(version.storage_path)
+        assert path.is_relative_to(tmp_path)
+        assert path.read_bytes() == b"synthetic"
+
+
+@pytest.mark.security_db
+async def test_new_versions_are_authorized_and_serialized(document_api, tmp_path, monkeypatch):
+    import asyncio
+    from unittest.mock import Mock
+    from api.models.document import DocumentVersion
+
+    client, user, sessions = document_api
+    user.system_role = make_user("documents:read_public").system_role
+    dispatch = Mock()
+    monkeypatch.setattr(document_views, "start_ingestion_pipeline", dispatch)
+    monkeypatch.setattr(document_views, "STORAGE_DIRECTORY", tmp_path)
+
+    async def upload(document_id):
+        return await client.post(
+            f"{PREFIX}/{document_id}/new-version",
+            files={"file": ("display.pdf", b"synthetic", "application/pdf")},
+        )
+
+    for document_id, expected in [(1, 403), (4, 404), (6, 404)]:
+        assert (await upload(document_id)).status_code == expected
+    dispatch.assert_not_called()
+    assert not any(path.is_file() for path in tmp_path.rglob("*"))
+
+    results = await asyncio.gather(upload(2), upload(2))
+    assert [response.status_code for response in results] == [201, 201]
+    assert {response.json()["version_number"] for response in results} == {2, 3}
+    assert all(response.json()["uploaded_by"]["username"] == "user1" for response in results)
+    assert dispatch.call_count == 2
+    async with sessions() as db:
+        record = await db.get(DocumentModel, 2)
+        assert record.clearance_level == ClearanceLevel.INTERNAL
+        versions = (await db.scalars(select(DocumentVersion).where(DocumentVersion.document_id == 2))).all()
+        assert [version.version_number for version in versions if version.is_current] == [3]
+
+
+async def test_failed_upload_rolls_back_and_discards_file(mutation_client, document, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    dispatch = Mock()
+    monkeypatch.setattr(document_views, "start_ingestion_pipeline", dispatch)
+    monkeypatch.setattr(document_views, "STORAGE_DIRECTORY", tmp_path)
+    client, db = mutation_client(make_user(), document)
+    db.get.return_value = SimpleNamespace(id=1)
+    db.flush.side_effect = RuntimeError("synthetic persistence failure")
+    async with client:
+        with pytest.raises(RuntimeError, match="synthetic persistence failure"):
+            await client.post(f"{PREFIX}/upload", data={
+                "title": "Synthetic", "department_order": "REF", "series_years": "2024-01-01",
+                "physical_shelf_locations": "A", "document_category_id": 1,
+            }, files={"file": ("display.pdf", b"synthetic", "application/pdf")})
+    db.rollback.assert_awaited_once()
+    dispatch.assert_not_called()
+    assert not any(path.is_file() for path in tmp_path.rglob("*"))

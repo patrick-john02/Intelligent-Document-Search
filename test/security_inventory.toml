@@ -365,3 +365,21 @@ id = "test/test_archive_proposal_containment.py::test_malformed_proposal_fails_c
 kind = "unit"
 covers = ["D27", "P0.14"]
 min_cases = 1
+
+[[tests]]
+id = "test/test_document_views.py::test_upload_validates_category_type_and_clearance_before_writing"
+kind = "db"
+covers = ["P0.4", "D5", "D15"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_document_views.py::test_new_versions_are_authorized_and_serialized"
+kind = "db"
+covers = ["P0.5", "D3", "D4", "D14"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_document_views.py::test_failed_upload_rolls_back_and_discards_file"
+kind = "unit"
+covers = ["P0.4", "D15"]
+min_cases = 1
