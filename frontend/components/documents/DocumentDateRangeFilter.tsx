@@ -5,6 +5,7 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import IconButton from "@mui/material/IconButton";
 import Tooltip from "@mui/material/Tooltip";
+import { alpha } from "@mui/material/styles";
 import ClearRoundedIcon from "@mui/icons-material/ClearRounded";
 import CalendarTodayRoundedIcon from "@mui/icons-material/CalendarTodayRounded";
 import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
@@ -34,24 +35,24 @@ export default function DocumentDateRangeFilter({
       <Stack
         direction="row"
         spacing={0.75}
+        useFlexGap
         sx={{
           alignItems: "center",
+          flexWrap: "wrap",
+          width: { xs: "100%", sm: "auto" },
           bgcolor: (theme) =>
-            hasActiveDate
-              ? theme.palette.mode === "dark"
-                ? "rgba(59, 130, 246, 0.12)"
-                : "rgba(59, 130, 246, 0.06)"
-              : "transparent",
+            hasActiveDate ? alpha(theme.palette.primary.main, 0.06) : "transparent",
           px: hasActiveDate ? 0.75 : 0,
-          py: hasActiveDate ? 0.25 : 0,
-          borderRadius: 1,
+          py: hasActiveDate ? 0.35 : 0,
+          borderRadius: 1.5,
           border: hasActiveDate ? "1px solid" : "none",
-          borderColor: hasActiveDate ? "primary.light" : "transparent",
+          borderColor: hasActiveDate ? "primary.main" : "transparent",
           transition: "all 0.15s ease",
         }}
       >
         <Tooltip title="Filter files by date range (From - To)">
           <CalendarTodayRoundedIcon
+            aria-hidden="true"
             sx={{
               fontSize: 16,
               color: hasActiveDate ? "primary.main" : "text.secondary",
@@ -61,7 +62,6 @@ export default function DocumentDateRangeFilter({
           />
         </Tooltip>
 
-        {/* From Date */}
         <DatePicker
           label="From"
           value={fromDate}
@@ -71,9 +71,11 @@ export default function DocumentDateRangeFilter({
             textField: {
               size: "small",
               sx: {
-                width: { xs: 125, sm: 135 },
+                flex: { xs: "1 1 120px", sm: "0 0 auto" },
+                width: { xs: "auto", sm: 135 },
+                minWidth: 0,
                 "& .MuiOutlinedInput-root": {
-                  height: 36, // match the other toolbar controls
+                  height: 36,
                   fontSize: "0.8rem",
                   borderRadius: 1,
                   bgcolor: "background.paper",
@@ -108,7 +110,6 @@ export default function DocumentDateRangeFilter({
           to
         </Typography>
 
-        {/* To Date */}
         <DatePicker
           label="To"
           value={toDate}
@@ -119,9 +120,11 @@ export default function DocumentDateRangeFilter({
             textField: {
               size: "small",
               sx: {
-                width: { xs: 125, sm: 135 },
+                flex: { xs: "1 1 120px", sm: "0 0 auto" },
+                width: { xs: "auto", sm: 135 },
+                minWidth: 0,
                 "& .MuiOutlinedInput-root": {
-                  height: 36, // match the other toolbar controls
+                  height: 36,
                   fontSize: "0.8rem",
                   borderRadius: 1,
                   bgcolor: "background.paper",
@@ -148,9 +151,9 @@ export default function DocumentDateRangeFilter({
           <Tooltip title="Clear date filter">
             <IconButton
               size="small"
+              aria-label="Clear date range filter"
               onClick={onClear}
               sx={{
-                p: 0.4,
                 color: "text.secondary",
                 "&:hover": { color: "error.main" },
               }}

@@ -1,6 +1,10 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
+import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import Box from "@mui/material/Box";
 import Paper from "@mui/material/Paper";
 import Typography from "@mui/material/Typography";
@@ -18,11 +22,11 @@ import Tabs from "@mui/material/Tabs";
 import Tab from "@mui/material/Tab";
 import LinearProgress from "@mui/material/LinearProgress";
 import Alert from "@mui/material/Alert";
-import Grid from "@mui/material/Grid";
 import Drawer from "@mui/material/Drawer";
+import Skeleton from "@mui/material/Skeleton";
+import CircularProgress from "@mui/material/CircularProgress";
 import useMediaQuery from "@mui/material/useMediaQuery";
 import { useTheme, alpha } from "@mui/material/styles";
-import Link from "next/link";
 
 // Icons
 import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
@@ -31,42 +35,50 @@ import CloseFullscreenRoundedIcon from "@mui/icons-material/CloseFullscreenRound
 import RestartAltRoundedIcon from "@mui/icons-material/RestartAltRounded";
 import AutoAwesomeRoundedIcon from "@mui/icons-material/AutoAwesomeRounded";
 import SendRoundedIcon from "@mui/icons-material/SendRounded";
+import StopRoundedIcon from "@mui/icons-material/StopRounded";
 import DescriptionOutlinedIcon from "@mui/icons-material/DescriptionOutlined";
 import ContentCopyRoundedIcon from "@mui/icons-material/ContentCopyRounded";
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
 import FolderOutlinedIcon from "@mui/icons-material/FolderOutlined";
 import FactCheckOutlinedIcon from "@mui/icons-material/FactCheckOutlined";
 import PlaceOutlinedIcon from "@mui/icons-material/PlaceOutlined";
-import SecurityOutlinedIcon from "@mui/icons-material/SecurityOutlined";
-import CalendarTodayOutlinedIcon from "@mui/icons-material/CalendarTodayOutlined";
-import Inventory2OutlinedIcon from "@mui/icons-material/Inventory2Outlined";
-import VerifiedRoundedIcon from "@mui/icons-material/VerifiedRounded";
-import GavelRoundedIcon from "@mui/icons-material/GavelRounded";
+import HistoryRoundedIcon from "@mui/icons-material/HistoryRounded";
 import PictureAsPdfRoundedIcon from "@mui/icons-material/PictureAsPdfRounded";
 import TableChartRoundedIcon from "@mui/icons-material/TableChartRounded";
 import ArticleRoundedIcon from "@mui/icons-material/ArticleRounded";
 import DeleteOutlineRoundedIcon from "@mui/icons-material/DeleteOutlineRounded";
 import RestoreFromTrashRoundedIcon from "@mui/icons-material/RestoreFromTrashRounded";
 import DownloadRoundedIcon from "@mui/icons-material/DownloadRounded";
-import CircularProgress from "@mui/material/CircularProgress";
+import OpenInNewRoundedIcon from "@mui/icons-material/OpenInNewRounded";
+import MenuBookOutlinedIcon from "@mui/icons-material/MenuBookOutlined";
 
-import { ArchiveDocument, ArchiveFolder } from "./types";
-import { formatFileFormatLabel, formatOrderNo } from "./documentsUtils";
+import { ArchiveDocument } from "./types";
+import {
+  formatFileFormatLabel,
+  formatOrderNo,
+  getClearanceChipColor,
+} from "./documentsUtils";
+import { ApiError, streamApi } from "@/lib/api";
+import type { ChatCitation } from "@/lib/chatApi";
+import { getLatestForVersion } from "@/lib/archiveReviewApi";
+import { SYSTEM_AGENTS } from "@/lib/agentsConfig";
 
 export type IntelligenceTab = "dossier" | "mayumi" | "audit";
 
-interface Message {
+interface PaneMessage {
   id: string;
   sender: "user" | "assistant";
   text: string;
   timestamp: string;
+  citations?: ChatCitation[];
+  isError?: boolean;
 }
 
 interface DocumentIntelligencePaneProps {
   open: boolean;
   onClose: () => void;
   document: ArchiveDocument | null;
-  currentFolder?: ArchiveFolder | null;
+  activeScopeLabel?: string;
   activeTab: IntelligenceTab;
   onTabChange: (tab: IntelligenceTab) => void;
   onOpenDocument?: (doc: ArchiveDocument) => void;
@@ -77,11 +89,32 @@ interface DocumentIntelligencePaneProps {
   isMutatingDocument?: boolean;
 }
 
+const MAYUMI_ACCENT =
+  SYSTEM_AGENTS.find((a) => a.id === "mayumi")?.accentColor ?? "#EC4899";
+
+// Strip leaked <think>...</think> blocks from reasoning models
+const cleanAiText = (text: string): string =>
+  text.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
+
+const formatNow = () =>
+  new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+let paneMessageSeq = 0;
+const nextPaneMessageId = (prefix: string) => `${prefix}-${++paneMessageSeq}`;
+
+interface ScopedChatState {
+  scopeKey: string;
+  conversationId: number | null;
+  messages: PaneMessage[];
+  isStreaming: boolean;
+  streamStatus: string | null;
+}
+
 export default function DocumentIntelligencePane({
   open,
   onClose,
   document,
-  currentFolder,
+  activeScopeLabel,
   activeTab,
   onTabChange,
   onOpenDocument,
@@ -94,147 +127,289 @@ export default function DocumentIntelligencePane({
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("lg"));
 
+  const scopeKey = `${open ? "open" : "closed"}:${document ? String(document.id) : "archive"}`;
+
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [chatState, setChatState] = useState<ScopedChatState>({
+    scopeKey,
+    conversationId: null,
+    messages: [],
+    isStreaming: false,
+    streamStatus: null,
+  });
   const [inputText, setInputText] = useState("");
-  const [isTyping, setIsTyping] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
-  // Quick Action Prompts for Mayumi
-  const quickPrompts = document
-    ? [
-        "Summarize Directives & Scope",
-        "Retention & Compliance Schedule",
-        "Physical Shelf Registry",
-        "Extract Statutory Precedents",
-      ]
-    : [
-        "Archive Organization Rules",
-        "Retention Schedule Standards",
-        "How to Classify Issuances?",
-        "Municipal Assessment Filing",
-      ];
+  // Derive scoped chat values so switching documents/closing resets cleanly without setState in useEffect
+  const isCurrentScope = chatState.scopeKey === scopeKey;
+  const messages = isCurrentScope ? chatState.messages : [];
+  const conversationId = isCurrentScope ? chatState.conversationId : null;
+  const isStreaming = isCurrentScope ? chatState.isStreaming : false;
+  const streamStatus = isCurrentScope ? chatState.streamStatus : null;
 
-  // Initialize or reset Mayumi conversation when selected document changes
-  useEffect(() => {
-    if (!open) return;
+  const updateScopedChat = useCallback(
+    (targetScope: string, updater: (prev: ScopedChatState) => ScopedChatState) => {
+      setChatState((prev) => {
+        const base: ScopedChatState =
+          prev.scopeKey === targetScope
+            ? prev
+            : {
+                scopeKey: targetScope,
+                conversationId: null,
+                messages: [],
+                isStreaming: false,
+                streamStatus: null,
+              };
+        return updater(base);
+      });
+    },
+    []
+  );
 
-    if (document) {
-      const summaryText =
-        document.summary ||
-        `Official record (${document.orderNo}) filed under Series ${document.seriesYear} in ${document.shelfLocation}.`;
-
-      const initialMsg: Message = {
-        id: `init-${document.id}`,
-        sender: "assistant",
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        text: `Kumusta! I am **Mayumi**, your **Document Management Agent**.\n\nI have loaded **${document.title}** (${document.orderNo}) for archival review.\n\n**Executive Summary:**\n${summaryText}\n\n• **Physical Vault:** ${document.shelfLocation}\n• **Clearance Tier:** ${document.clearance}\n• **OCR Precision:** ${document.ocrAccuracy ? `${document.ocrAccuracy}%` : "99.2%"}\n\nHow can I assist you with directives, compliance checks, or custody verification?`,
-      };
-      setMessages([initialMsg]);
-    } else {
-      const folderName = currentFolder ? currentFolder.name : "Documents Directory";
-      const initialMsg: Message = {
-        id: "init-repo",
-        sender: "assistant",
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        text: `Kumusta! I am **Mayumi**, your **Document Management Agent**.\n\nI am currently monitoring **${folderName}**. Select any document from the center grid to inspect its dossier, or ask me questions about archival workflows, retention circulars, and filing guidelines!`,
-      };
-      setMessages([initialMsg]);
+  const cancelStream = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
     }
+    updateScopedChat(scopeKey, (prev) => ({
+      ...prev,
+      isStreaming: false,
+      streamStatus: null,
+    }));
+  }, [scopeKey, updateScopedChat]);
 
-    setInputText("");
-    setIsTyping(false);
-  }, [document?.id, open]);
+  // Abort any active SSE stream when switching documents, closing, or unmounting
+  useEffect(() => {
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+    };
+  }, [scopeKey]);
 
-  // Scroll to bottom of chat
+  // Auto-scroll Mayumi chat on new tokens
   useEffect(() => {
     if (activeTab === "mayumi") {
-      setTimeout(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-      }, 100);
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [messages, activeTab]);
+  }, [messages.length, streamStatus, activeTab]);
 
-  const handleSendMessage = (textToSend?: string) => {
-    const text = (textToSend || inputText).trim();
-    if (!text) return;
-
-    const userMessage: Message = {
-      id: `user-${Date.now()}`,
-      sender: "user",
-      timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      text,
-    };
-
-    setMessages((prev) => [...prev, userMessage]);
-    setInputText("");
-    setIsTyping(true);
-
-    setTimeout(() => {
-      let responseText = "";
-      const lower = text.toLowerCase();
-
-      if (document) {
-        if (lower.includes("summar") || lower.includes("directive") || lower.includes("scope") || lower.includes("overview")) {
-          responseText = `**Executive Directives & Scope Analysis (${document.orderNo}):**\n\n1. **Core Mandate:** ${
-            document.summary || "Prescribes standard compliance and regulatory operational procedures."
-          }\n\n2. **Issuance Context:** Series ${document.seriesYear} formal circular.\n\n3. **Scope & Reach:** Mandates uniform records custody for municipal assessors and administrative divisions.\n\n4. **Filing Location:** Registered under ${document.shelfLocation}.`;
-        } else if (lower.includes("retention") || lower.includes("dispos") || lower.includes("schedule")) {
-          responseText = `**Archival Retention & Disposal Policy:**\n\n• **Retention Category:** Permanent Archival Record (Series ${document.seriesYear}).\n• **Legal Basis:** National Archival Circular & Municipal Records Guidelines.\n• **Active Shelf Period:** Minimum 10 Years from issuance before periodic appraisal.\n• **Disposal Protocol:** De-accession strictly requires formal certification from the Chief Records Officer.`;
-        } else if (lower.includes("compli") || lower.includes("enforce") || lower.includes("penalt") || lower.includes("require")) {
-          responseText = `**Compliance & Governance Points:**\n\n• **Mandatory Adherence:** Designated officers must adhere to the statutory guidelines in **${document.orderNo}**.\n• **Audit Verification:** Physical binder at **${document.shelfLocation}** matches the digital OCR registry.\n• **Clearance Level:** Classified as **${document.clearance}**; redistribution outside municipal offices requires clearance.`;
-        } else if (lower.includes("shelf") || lower.includes("where") || lower.includes("file") || lower.includes("locat") || lower.includes("cabinet")) {
-          responseText = `**Physical Shelf & Chain-of-Custody Registry:**\n\n• **Vault Location:** ${document.shelfLocation}\n• **Physical Folder:** Primary Municipal Assessor Binder\n• **Custodial Office:** Office of the Municipal Assessor - Records Division\n• **Physical Status:** Verified present during last records inventory audit.`;
-        } else if (lower.includes("statut") || lower.includes("legal") || lower.includes("basis") || lower.includes("clause")) {
-          responseText = `**Statutory Precedents & Legal Basis:**\n\n• **Issuing Authority:** Office of the Municipal Assessor\n• **Governing Directives:** Republic Act No. 7160 (Local Government Code), Title II.\n• **Precedents:** Aligns with standard operating valuation schedules and uniform archival classifications.`;
-        } else {
-          responseText = `**Document Management Review for ${document.orderNo}:**\n\n${
-            document.summary
-          }\n\n• **Classification:** ${document.clearance}\n• **Shelf Coordinates:** ${document.shelfLocation}\n\nAsk me for specific clause citations or compliance checks!`;
-        }
-      } else {
-        if (lower.includes("retention") || lower.includes("schedule")) {
-          responseText = `**Municipal Records Retention Standards:**\n\n• **Executive & Department Orders:** Retain permanently (minimum 10 years active shelf).\n• **Assessment Rolls & Valuation Schedules:** Retain permanently.\n• **Administrative Memoranda:** Retain 3 to 5 years subject to disposal appraisal.`;
-        } else {
-          responseText = `**Document Management Guidance:**\n\nI am ready to assist with searching records, verifying retention rules, and organizing directory hierarchies. Select any record in the workspace to inspect its complete dossier!`;
-        }
+  // Fetch real Alon archive proposal when inspecting the Custody tab
+  const proposalVersionId = document?.currentVersionId;
+  const proposalQuery = useQuery({
+    queryKey: ["archive-proposal", "version", proposalVersionId],
+    queryFn: async () => {
+      if (!proposalVersionId) return null;
+      try {
+        return await getLatestForVersion(proposalVersionId);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) return null;
+        throw err;
       }
+    },
+    enabled: open && activeTab === "audit" && Boolean(proposalVersionId),
+    staleTime: 30_000,
+    retry: false,
+  });
 
-      const aiMsg: Message = {
-        id: `assistant-${Date.now()}`,
-        sender: "assistant",
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        text: responseText,
-      };
+  const quickPrompts = document
+    ? [
+        "Summarize the key directives in this document",
+        "List the main requirements and deadlines",
+        "Who are the target offices or entities?",
+        "What statutory basis or references are cited?",
+      ]
+    : [
+        "Summarize recent indexed directives",
+        "Find records related to assessment guidelines",
+        "Which archived documents cover retention rules?",
+      ];
 
-      setMessages((prev) => [...prev, aiMsg]);
-      setIsTyping(false);
-    }, 450);
+  const handleSendMessage = async (textToSend?: string) => {
+    const prompt = (textToSend ?? inputText).trim();
+    if (!prompt || isStreaming) return;
+
+    const targetScope = scopeKey;
+    const userMsg: PaneMessage = {
+      id: nextPaneMessageId("user"),
+      sender: "user",
+      timestamp: formatNow(),
+      text: prompt,
+    };
+    const aiTempId = nextPaneMessageId("ai");
+
+    updateScopedChat(targetScope, (prev) => ({
+      ...prev,
+      messages: [...prev.messages, userMsg],
+      isStreaming: true,
+      streamStatus: "Connecting to archive assistant…",
+    }));
+    setInputText("");
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    let rawAi = "";
+    const attachmentIds = typeof document?.id === "number" ? [document.id] : [];
+
+    try {
+      await streamApi(
+        "/chat/talk/stream",
+        {
+          content: prompt,
+          conversation_id: conversationId,
+          attachment_ids: attachmentIds,
+        },
+        (event, data) => {
+          if (controller.signal.aborted) return;
+
+          if (event === "meta" && typeof data?.conversation_id === "number") {
+            updateScopedChat(targetScope, (prev) => ({
+              ...prev,
+              conversationId: data.conversation_id,
+            }));
+            return;
+          }
+          if (event === "status" && typeof data?.text === "string") {
+            updateScopedChat(targetScope, (prev) => ({
+              ...prev,
+              streamStatus: data.text,
+            }));
+            return;
+          }
+          if (event === "reset") {
+            rawAi = "";
+            updateScopedChat(targetScope, (prev) => ({
+              ...prev,
+              messages: prev.messages.filter((m) => m.id !== aiTempId),
+            }));
+            return;
+          }
+          if (event === "token" && typeof data?.text === "string") {
+            rawAi += data.text;
+            const visible = cleanAiText(rawAi);
+            if (!visible) return;
+            updateScopedChat(targetScope, (prev) => {
+              const exists = prev.messages.some((m) => m.id === aiTempId);
+              return {
+                ...prev,
+                messages: exists
+                  ? prev.messages.map((m) => (m.id === aiTempId ? { ...m, text: visible } : m))
+                  : [
+                      ...prev.messages,
+                      { id: aiTempId, sender: "assistant", timestamp: formatNow(), text: visible },
+                    ],
+              };
+            });
+            return;
+          }
+          if (event === "error") {
+            const errMsg = typeof data?.message === "string" ? data.message : "Assistant error.";
+            updateScopedChat(targetScope, (prev) => ({
+              ...prev,
+              messages: [
+                ...prev.messages.filter((m) => m.id !== aiTempId),
+                {
+                  id: nextPaneMessageId("err"),
+                  sender: "assistant",
+                  timestamp: formatNow(),
+                  text: errMsg,
+                  isError: true,
+                },
+              ],
+            }));
+            return;
+          }
+          if (event === "done") {
+            const assistantMessage = data?.assistant_message;
+            const finalText = cleanAiText(assistantMessage?.content || rawAi || "No response returned.");
+            const citations: ChatCitation[] = Array.isArray(assistantMessage?.citations)
+              ? assistantMessage.citations
+              : [];
+            const finalMsg: PaneMessage = {
+              id: assistantMessage?.id ? String(assistantMessage.id) : aiTempId,
+              sender: "assistant",
+              timestamp: formatNow(),
+              text: finalText,
+              citations,
+            };
+            updateScopedChat(targetScope, (prev) => ({
+              ...prev,
+              messages: prev.messages.some((m) => m.id === aiTempId)
+                ? prev.messages.map((m) => (m.id === aiTempId ? finalMsg : m))
+                : [...prev.messages, finalMsg],
+            }));
+          }
+        },
+        controller.signal
+      );
+    } catch (err) {
+      if ((err as Error)?.name === "AbortError") return;
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : "Could not reach the AI service. Please verify the backend is running.";
+      updateScopedChat(targetScope, (prev) => ({
+        ...prev,
+        messages: [
+          ...prev.messages.filter((m) => m.id !== aiTempId),
+          {
+            id: nextPaneMessageId("err"),
+            sender: "assistant",
+            timestamp: formatNow(),
+            text: msg,
+            isError: true,
+          },
+        ],
+      }));
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        updateScopedChat(targetScope, (prev) => ({
+          ...prev,
+          isStreaming: false,
+          streamStatus: null,
+        }));
+      }
+    }
   };
 
-  const handleCopyText = (id: string, text: string) => {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(text);
+  const handleCopyText = async (id: string, text: string) => {
+    if (!navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(text);
       setCopiedId(id);
       setTimeout(() => setCopiedId(null), 2000);
+    } catch {
+      /* ignore clipboard denial */
     }
   };
 
-  const handleCopyCitation = () => {
-    if (!document) return;
-    const citation = `Office of the Municipal Assessor, "${document.title}", Issuance No. ${document.orderNo}, Series ${document.seriesYear}. Physical Archival Location: ${document.shelfLocation}.`;
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(citation);
-      setNotification("Archival citation copied to clipboard!");
+  const handleCopyCitation = async () => {
+    if (!document || !navigator.clipboard) return;
+    const issuer = document.uploadedBy?.office || document.uploadedBy?.division || "Archival Records";
+    const orderPart = formatOrderNo(document.orderNo) ? `Issuance No. ${formatOrderNo(document.orderNo)}, ` : "";
+    const seriesPart = document.seriesYear ? `Series ${document.seriesYear}. ` : "";
+    const shelfPart = document.shelfLocation ? `Physical Location: ${document.shelfLocation}.` : "";
+    const citation = `${issuer}, "${document.title}", ${orderPart}${seriesPart}${shelfPart}`.trim();
+    try {
+      await navigator.clipboard.writeText(citation);
+      setNotification("Archival citation copied to clipboard.");
       setTimeout(() => setNotification(null), 3000);
+    } catch {
+      /* ignore clipboard denial */
     }
   };
 
   if (!open) return null;
 
-  // Render Inner Panel Content
+  const displayOrderNo = formatOrderNo(document?.orderNo);
+
   const panelContent = (
     <Box sx={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       {/* 1. Unified Intelligence Header */}
@@ -247,15 +422,14 @@ export default function DocumentIntelligencePane({
           alignItems: "center",
           borderBottom: "1px solid",
           borderColor: "divider",
-          bgcolor: (theme) =>
+          bgcolor:
             activeTab === "mayumi"
-              ? alpha("#EC4899", 0.05)
+              ? alpha(MAYUMI_ACCENT, 0.05)
               : theme.palette.mode === "dark"
-              ? "rgba(255, 255, 255, 0.02)"
-              : "rgba(0, 0, 0, 0.01)",
+              ? alpha(theme.palette.common.white, 0.02)
+              : alpha(theme.palette.common.black, 0.015),
         }}
       >
-        {/* Left Identity Context */}
         <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, minWidth: 0 }}>
           {activeTab === "mayumi" ? (
             <Badge
@@ -264,8 +438,8 @@ export default function DocumentIntelligencePane({
               variant="dot"
               sx={{
                 "& .MuiBadge-badge": {
-                  bgcolor: "#10B981",
-                  boxShadow: (theme) => `0 0 0 2px ${theme.palette.background.paper}`,
+                  bgcolor: "success.main",
+                  boxShadow: `0 0 0 2px ${theme.palette.background.paper}`,
                   width: 9,
                   height: 9,
                   borderRadius: "50%",
@@ -278,13 +452,12 @@ export default function DocumentIntelligencePane({
                 sx={{
                   width: 36,
                   height: 36,
-                  border: "2px solid #EC4899",
-                  boxShadow: "0 2px 8px rgba(236,72,153,0.25)",
+                  border: `2px solid ${MAYUMI_ACCENT}`,
                 }}
               />
             </Badge>
           ) : activeTab === "audit" ? (
-            <Avatar sx={{ width: 36, height: 36, bgcolor: alpha(theme.palette.success.main, 0.1), color: "success.main" }}>
+            <Avatar sx={{ width: 36, height: 36, bgcolor: alpha(theme.palette.info.main, 0.12), color: "info.main" }}>
               <FactCheckOutlinedIcon sx={{ fontSize: 20 }} />
             </Avatar>
           ) : (
@@ -297,21 +470,21 @@ export default function DocumentIntelligencePane({
             <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
               <Typography variant="subtitle2" sx={{ fontWeight: 800, fontSize: "0.9rem", lineHeight: 1.2 }}>
                 {activeTab === "mayumi"
-                  ? "Mayumi"
+                  ? "Mayumi AI"
                   : activeTab === "audit"
-                  ? "Compliance Audit"
+                  ? "Processing & Custody"
                   : "Document Dossier"}
               </Typography>
               {activeTab === "mayumi" && (
                 <Chip
-                  label="Document Agent"
+                  label={document ? "Scoped" : "Archive"}
                   size="small"
                   sx={{
                     height: 18,
                     fontSize: "0.65rem",
                     fontWeight: 700,
-                    bgcolor: alpha("#EC4899", 0.12),
-                    color: "#DB2777",
+                    bgcolor: alpha(MAYUMI_ACCENT, 0.14),
+                    color: MAYUMI_ACCENT,
                     borderRadius: 1,
                   }}
                 />
@@ -326,36 +499,33 @@ export default function DocumentIntelligencePane({
                 color: "text.secondary",
                 fontSize: "0.72rem",
                 fontWeight: 600,
-                maxWidth: { xs: 200, sm: 260, lg: isExpanded ? 380 : 220 },
+                maxWidth: { xs: 190, sm: 250, lg: isExpanded ? 360 : 210 },
               }}
             >
               {document
-                ? [formatOrderNo(document.orderNo), document.title].filter(Boolean).join(" · ")
-                : "Digital Archive Custody"}
+                ? [displayOrderNo, document.title].filter(Boolean).join(" · ")
+                : activeScopeLabel || "Digital Archive Custody"}
             </Typography>
           </Box>
         </Box>
 
-        {/* Right Action Icons */}
-        <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
+        <Stack direction="row" spacing={0.25} sx={{ alignItems: "center", flexShrink: 0 }}>
           {activeTab === "mayumi" && (
-            <Tooltip title="Reset Chat Conversation">
+            <Tooltip title="New conversation">
               <IconButton
                 size="small"
+                aria-label="Reset conversation"
                 onClick={() => {
-                  setMessages([]);
-                  if (document) {
-                    setMessages([
-                      {
-                        id: `reset-${Date.now()}`,
-                        sender: "assistant",
-                        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-                        text: `Conversation refreshed. Ready to assist with **${document.title}** (${document.orderNo}).`,
-                      },
-                    ]);
-                  }
+                  cancelStream();
+                  setChatState({
+                    scopeKey,
+                    conversationId: null,
+                    messages: [],
+                    isStreaming: false,
+                    streamStatus: null,
+                  });
                 }}
-                sx={{ color: "text.secondary", p: 0.5 }}
+                sx={{ color: "text.secondary" }}
               >
                 <RestartAltRoundedIcon fontSize="small" />
               </IconButton>
@@ -363,11 +533,12 @@ export default function DocumentIntelligencePane({
           )}
 
           {!isMobile && (
-            <Tooltip title={isExpanded ? "Standard width (380px)" : "Expand pane (580px)"}>
+            <Tooltip title={isExpanded ? "Standard width" : "Expand pane"}>
               <IconButton
                 size="small"
+                aria-label={isExpanded ? "Restore standard pane width" : "Expand pane width"}
                 onClick={() => setIsExpanded(!isExpanded)}
-                sx={{ color: "text.secondary", p: 0.5 }}
+                sx={{ color: "text.secondary" }}
               >
                 {isExpanded ? (
                   <CloseFullscreenRoundedIcon fontSize="small" />
@@ -378,20 +549,26 @@ export default function DocumentIntelligencePane({
             </Tooltip>
           )}
 
-          <Tooltip title="Close Panel">
-            <IconButton size="small" onClick={onClose} sx={{ color: "text.secondary", p: 0.5 }}>
+          <Tooltip title="Close panel">
+            <IconButton
+              size="small"
+              aria-label="Close intelligence pane"
+              onClick={onClose}
+              sx={{ color: "text.secondary" }}
+            >
               <CloseRoundedIcon fontSize="small" />
             </IconButton>
           </Tooltip>
         </Stack>
       </Box>
 
-      {/* 2. Navigation Tabs (Dossier | Mayumi | Audit) */}
+      {/* 2. Navigation Tabs */}
       <Box sx={{ borderBottom: "1px solid", borderColor: "divider", bgcolor: "background.paper" }}>
         <Tabs
           value={activeTab}
           onChange={(_, val: IntelligenceTab) => onTabChange(val)}
           variant="fullWidth"
+          aria-label="Document inspector sections"
           sx={{
             minHeight: 40,
             "& .MuiTab-root": {
@@ -405,27 +582,36 @@ export default function DocumentIntelligencePane({
           }}
         >
           <Tab
+            id="intel-tab-dossier"
+            aria-controls="intel-panel-dossier"
             value="dossier"
             icon={<DescriptionOutlinedIcon sx={{ fontSize: 16 }} />}
             iconPosition="start"
             label="Dossier"
           />
           <Tab
+            id="intel-tab-mayumi"
+            aria-controls="intel-panel-mayumi"
             value="mayumi"
-            icon={<AutoAwesomeRoundedIcon sx={{ fontSize: 16, color: activeTab === "mayumi" ? "#EC4899" : "inherit" }} />}
+            icon={
+              <AutoAwesomeRoundedIcon
+                sx={{ fontSize: 16, color: activeTab === "mayumi" ? MAYUMI_ACCENT : "inherit" }}
+              />
+            }
             iconPosition="start"
             label="Mayumi"
           />
           <Tab
+            id="intel-tab-audit"
+            aria-controls="intel-panel-audit"
             value="audit"
             icon={<FactCheckOutlinedIcon sx={{ fontSize: 16 }} />}
             iconPosition="start"
-            label="Audit"
+            label="Custody"
           />
         </Tabs>
       </Box>
 
-      {/* Notification Toast */}
       {notification && (
         <Alert
           severity="success"
@@ -437,9 +623,14 @@ export default function DocumentIntelligencePane({
         </Alert>
       )}
 
-      {/* 3. TAB 1: DOSSIER CONTENT */}
+      {/* 3. TAB 1: DOSSIER */}
       {activeTab === "dossier" && (
-        <Box sx={{ flex: 1, overflowY: "auto", p: 2.25, display: "flex", flexDirection: "column", gap: 2 }}>
+        <Box
+          id="intel-panel-dossier"
+          role="tabpanel"
+          aria-labelledby="intel-tab-dossier"
+          sx={{ flex: 1, overflowY: "auto", p: 2.25, display: "flex", flexDirection: "column", gap: 2 }}
+        >
           {document ? (
             <>
               <Box>
@@ -447,9 +638,9 @@ export default function DocumentIntelligencePane({
                   {document.title}
                 </Typography>
                 <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap" }}>
-                  {formatOrderNo(document.orderNo) && (
+                  {displayOrderNo && (
                     <Chip
-                      label={formatOrderNo(document.orderNo)}
+                      label={displayOrderNo}
                       size="small"
                       color="primary"
                       sx={{ fontWeight: 700, height: 22, fontSize: "0.72rem", borderRadius: 1 }}
@@ -458,15 +649,7 @@ export default function DocumentIntelligencePane({
                   <Chip
                     label={document.clearance}
                     size="small"
-                    color={
-                      document.clearance === "Confidential"
-                        ? "error"
-                        : document.clearance === "Restricted"
-                        ? "warning"
-                        : document.clearance === "Public"
-                        ? "success"
-                        : "default"
-                    }
+                    color={getClearanceChipColor(document.clearance)}
                     sx={{ fontWeight: 700, height: 22, fontSize: "0.72rem", borderRadius: 1 }}
                   />
                   <Chip
@@ -493,7 +676,7 @@ export default function DocumentIntelligencePane({
                 </Stack>
               </Box>
 
-              {/* Archival Metadata & Physical Custody */}
+              {/* Archival Registry & Physical Custody */}
               <Paper variant="outlined" sx={{ p: 1.75, borderRadius: 1.5, bgcolor: "action.hover" }}>
                 <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 1 }}>
                   <PlaceOutlinedIcon sx={{ fontSize: 17, color: "primary.main" }} />
@@ -526,6 +709,14 @@ export default function DocumentIntelligencePane({
                       {[document.uploadedBy?.name, document.uploadedBy?.division].filter(Boolean).join(" · ") || "Unknown"}
                     </Typography>
                   </Box>
+                  {document.isDeleted && document.deletedAt && (
+                    <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                      <Typography variant="caption" sx={{ color: "warning.dark" }}>Vaulted On:</Typography>
+                      <Typography variant="caption" sx={{ fontWeight: 600, color: "warning.dark" }}>
+                        {document.deletedAt}
+                      </Typography>
+                    </Box>
+                  )}
                 </Stack>
               </Paper>
 
@@ -535,7 +726,7 @@ export default function DocumentIntelligencePane({
                     variant="caption"
                     sx={{ fontWeight: 700, textTransform: "uppercase", color: "text.secondary", display: "block", mb: 0.75 }}
                   >
-                    Summary
+                    Status Note
                   </Typography>
                   <Paper variant="outlined" sx={{ p: 1.75, borderRadius: 1.5 }}>
                     <Typography variant="body2" sx={{ fontSize: "0.82rem", lineHeight: 1.6, color: "text.secondary" }}>
@@ -623,7 +814,7 @@ export default function DocumentIntelligencePane({
                   color="primary"
                   fullWidth
                   size="small"
-                  onClick={() => onOpenDocument && onOpenDocument(document)}
+                  onClick={() => onOpenDocument?.(document)}
                   startIcon={
                     document.fileType === "xlsx" ? (
                       <TableChartRoundedIcon sx={{ fontSize: 17 }} />
@@ -662,14 +853,14 @@ export default function DocumentIntelligencePane({
                 </Button>
 
                 <Button
-                  onClick={handleCopyCitation}
+                  onClick={() => void handleCopyCitation()}
                   variant="text"
                   fullWidth
                   size="small"
                   startIcon={<ContentCopyRoundedIcon sx={{ fontSize: 15 }} />}
                   sx={{ fontSize: "0.75rem", color: "text.secondary" }}
                 >
-                  Copy Formal Archival Citation
+                  Copy Archival Citation
                 </Button>
 
                 {document.isDeleted && onRestoreDocument ? (
@@ -690,7 +881,7 @@ export default function DocumentIntelligencePane({
                     <Tooltip
                       title={
                         canDeleteDocument && !canDeleteDocument(document)
-                          ? "Only the uploader or an administrator can move this record to the Retention Vault"
+                          ? "Only the uploader or an authorized administrator can move this record to the Retention Vault"
                           : ""
                       }
                     >
@@ -723,69 +914,100 @@ export default function DocumentIntelligencePane({
                 No Document Selected
               </Typography>
               <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.5, mb: 2 }}>
-                Click any file card or table row in the directory to inspect its dossier, location, and metadata.
+                Select any record in the archive to inspect its dossier, physical shelf location, and processing status.
               </Typography>
               <Button
                 variant="outlined"
                 size="small"
                 onClick={() => onTabChange("mayumi")}
-                startIcon={<AutoAwesomeRoundedIcon sx={{ fontSize: 15, color: "#EC4899" }} />}
+                startIcon={<AutoAwesomeRoundedIcon sx={{ fontSize: 15, color: MAYUMI_ACCENT }} />}
                 sx={{ borderRadius: 1.5, textTransform: "none", fontWeight: 600, fontSize: "0.76rem" }}
               >
-                Consult Mayumi
+                Ask Mayumi AI
               </Button>
             </Paper>
           )}
         </Box>
       )}
 
-      {/* 4. TAB 2: MAYUMI AGENT CONTENT */}
+      {/* 4. TAB 2: MAYUMI AI (Real /chat/talk/stream RAG integration) */}
       {activeTab === "mayumi" && (
-        <Box sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
-          {/* Quick Action Suggestion Strip */}
+        <Box
+          id="intel-panel-mayumi"
+          role="tabpanel"
+          aria-labelledby="intel-tab-mayumi"
+          sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}
+        >
+          {/* Context Banner + Quick Prompts */}
           <Box
             sx={{
               px: 2,
               py: 1,
-              bgcolor: (theme) =>
-                theme.palette.mode === "dark" ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)",
+              bgcolor: alpha(theme.palette.text.primary, 0.02),
               borderBottom: "1px solid",
               borderColor: "divider",
               display: "flex",
+              flexDirection: "column",
               gap: 0.75,
-              overflowX: "auto",
-              whiteSpace: "nowrap",
-              "&::-webkit-scrollbar": { display: "none" },
             }}
           >
-            {quickPrompts.map((prompt) => (
-              <Chip
-                key={prompt}
-                label={prompt}
+            <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+              <Typography variant="caption" noWrap sx={{ color: "text.secondary", fontWeight: 600 }}>
+                {document
+                  ? `Scoped to: ${document.title}`
+                  : "Searching across your authorized archive"}
+              </Typography>
+              <Button
+                component={Link}
+                href="/chat"
                 size="small"
-                onClick={() => handleSendMessage(prompt)}
-                disabled={isTyping}
-                sx={{
-                  fontSize: "0.72rem",
-                  height: 24,
-                  borderRadius: 1.5,
-                  bgcolor: "background.paper",
-                  border: "1px solid",
-                  borderColor: "divider",
-                  cursor: "pointer",
-                  fontWeight: 600,
-                  "&:hover": {
-                    bgcolor: alpha("#EC4899", 0.08),
-                    borderColor: "#EC4899",
-                    color: "#DB2777",
-                  },
-                }}
-              />
-            ))}
+                endIcon={<OpenInNewRoundedIcon sx={{ fontSize: 13 }} />}
+                sx={{ fontSize: "0.7rem", py: 0.25, px: 0.75, flexShrink: 0 }}
+              >
+                Full Chat
+              </Button>
+            </Stack>
+
+            <Box
+              sx={{
+                display: "flex",
+                gap: 0.75,
+                overflowX: "auto",
+                whiteSpace: "nowrap",
+                pb: 0.25,
+                "&::-webkit-scrollbar": { display: "none" },
+              }}
+            >
+              {quickPrompts.map((prompt) => (
+                <Chip
+                  key={prompt}
+                  label={prompt}
+                  size="small"
+                  onClick={() => void handleSendMessage(prompt)}
+                  disabled={isStreaming}
+                  sx={{
+                    fontSize: "0.71rem",
+                    height: 24,
+                    borderRadius: 1.5,
+                    bgcolor: "background.paper",
+                    border: "1px solid",
+                    borderColor: "divider",
+                    cursor: "pointer",
+                    fontWeight: 600,
+                    "&:hover": {
+                      bgcolor: alpha(MAYUMI_ACCENT, 0.08),
+                      borderColor: MAYUMI_ACCENT,
+                    },
+                  }}
+                />
+              ))}
+            </Box>
           </Box>
 
           {/* Messages Stream */}
           <Box
+            aria-live="polite"
+            aria-label="AI assistant conversation"
             sx={{
               flex: 1,
               overflowY: "auto",
@@ -795,6 +1017,19 @@ export default function DocumentIntelligencePane({
               gap: 2,
             }}
           >
+            {messages.length === 0 && !isStreaming && (
+              <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: "background.default" }}>
+                <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 0.5 }}>
+                  {document ? "Ask about this document" : "Ask about your archive"}
+                </Typography>
+                <Typography variant="body2" sx={{ fontSize: "0.8rem", color: "text.secondary", lineHeight: 1.55 }}>
+                  {document
+                    ? `Questions are grounded in "${document.title}" using your active access permissions. Answers include verified source citations when available.`
+                    : "Select a document to scope questions to a single record, or ask a question across all records you are authorized to access."}
+                </Typography>
+              </Paper>
+            )}
+
             {messages.map((msg) => {
               const isUser = msg.sender === "user";
               return (
@@ -812,87 +1047,134 @@ export default function DocumentIntelligencePane({
                       <Avatar
                         src="/mayumi.png"
                         alt="Mayumi"
-                        sx={{ width: 16, height: 16, border: "1px solid #EC4899" }}
+                        sx={{ width: 16, height: 16, border: `1px solid ${MAYUMI_ACCENT}` }}
                       />
                     )}
                     <Typography variant="caption" sx={{ fontWeight: 700, fontSize: "0.7rem", color: "text.secondary" }}>
-                      {isUser ? "You" : "Mayumi"}
+                      {isUser ? "You" : "AI Assistant"}
                     </Typography>
                     <Typography variant="caption" sx={{ fontSize: "0.66rem", color: "text.disabled" }}>
                       {msg.timestamp}
                     </Typography>
                   </Box>
 
-                  <Paper
-                    elevation={0}
-                    variant="outlined"
-                    sx={{
-                      p: 1.75,
-                      borderRadius: 2,
-                      maxWidth: isUser ? "85%" : "100%",
-                      bgcolor: isUser ? "primary.main" : "background.paper",
-                      color: isUser ? "primary.contrastText" : "text.primary",
-                      borderColor: isUser ? "primary.main" : "divider",
-                      borderTopLeftRadius: !isUser ? 0 : 2,
-                      borderTopRightRadius: isUser ? 0 : 2,
-                      boxShadow: isUser
-                        ? "0 2px 8px rgba(0,0,0,0.12)"
-                        : "0 1px 3px rgba(0,0,0,0.04)",
-                      "&:hover .copy-btn": { opacity: 1 },
-                    }}
-                  >
-                    <Typography
-                      variant="body2"
+                  {msg.isError ? (
+                    <Alert severity="error" sx={{ width: "100%", borderRadius: 1.5, fontSize: "0.8rem" }}>
+                      {msg.text}
+                    </Alert>
+                  ) : (
+                    <Paper
+                      elevation={0}
+                      variant="outlined"
                       sx={{
-                        whiteSpace: "pre-line",
-                        fontSize: "0.83rem",
-                        lineHeight: 1.6,
-                        color: "inherit",
-                        "& strong": { fontWeight: 700 },
+                        p: 1.5,
+                        borderRadius: 2,
+                        maxWidth: isUser ? "88%" : "100%",
+                        bgcolor: isUser ? "primary.main" : "background.paper",
+                        color: isUser ? "primary.contrastText" : "text.primary",
+                        borderColor: isUser ? "primary.main" : "divider",
                       }}
                     >
-                      {msg.text}
-                    </Typography>
+                      {isUser ? (
+                        <Typography variant="body2" sx={{ fontSize: "0.83rem", lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
+                          {msg.text}
+                        </Typography>
+                      ) : (
+                        <Box
+                          sx={{
+                            fontSize: "0.82rem",
+                            lineHeight: 1.6,
+                            "& p": { m: 0, mb: 1, "&:last-child": { mb: 0 } },
+                            "& ul, & ol": { pl: 2.25, my: 0.75 },
+                            "& li": { mb: 0.35 },
+                            "& code": {
+                              px: 0.5,
+                              py: 0.15,
+                              borderRadius: 0.75,
+                              bgcolor: "action.hover",
+                              fontSize: "0.78rem",
+                            },
+                            "& table": {
+                              width: "100%",
+                              borderCollapse: "collapse",
+                              my: 1,
+                              fontSize: "0.76rem",
+                            },
+                            "& th, & td": {
+                              border: "1px solid",
+                              borderColor: "divider",
+                              px: 1,
+                              py: 0.5,
+                            },
+                          }}
+                        >
+                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.text}</ReactMarkdown>
+                        </Box>
+                      )}
 
-                    {!isUser && (
-                      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mt: 1.25, pt: 0.75, borderTop: "1px solid", borderColor: "divider" }}>
-                        <Chip
-                          size="small"
-                          label="Archival Verified"
-                          icon={<VerifiedRoundedIcon sx={{ fontSize: "12px !important", color: "#10B981" }} />}
-                          sx={{ height: 18, fontSize: "0.64rem", fontWeight: 700, bgcolor: alpha("#10B981", 0.1), color: "#059669" }}
-                        />
-                        <Tooltip title="Copy response">
-                          <IconButton
-                            size="small"
-                            className="copy-btn"
-                            onClick={() => handleCopyText(msg.id, msg.text)}
-                            sx={{
-                              p: 0.25,
-                              opacity: copiedId === msg.id ? 1 : 0.6,
-                              fontSize: "0.7rem",
-                              color: "text.secondary",
-                            }}
-                          >
-                            {copiedId === msg.id ? (
-                              <CheckRoundedIcon sx={{ fontSize: 15, color: "success.main" }} />
-                            ) : (
-                              <ContentCopyRoundedIcon sx={{ fontSize: 14 }} />
-                            )}
-                          </IconButton>
-                        </Tooltip>
-                      </Box>
-                    )}
-                  </Paper>
+                      {!isUser && (
+                        <Box
+                          sx={{
+                            mt: 1.25,
+                            pt: 0.75,
+                            borderTop: "1px solid",
+                            borderColor: "divider",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 0.75,
+                          }}
+                        >
+                          {msg.citations && msg.citations.length > 0 && (
+                            <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: "wrap", alignItems: "center" }}>
+                              <MenuBookOutlinedIcon sx={{ fontSize: 13, color: "text.secondary" }} />
+                              {msg.citations.map((cit) => (
+                                <Chip
+                                  key={`${cit.id}-${cit.page_number ?? "p"}`}
+                                  size="small"
+                                  variant="outlined"
+                                  label={
+                                    cit.page_number
+                                      ? `${cit.title} (p. ${cit.page_number})`
+                                      : cit.title
+                                  }
+                                  sx={{ height: 20, fontSize: "0.66rem", maxWidth: 220 }}
+                                />
+                              ))}
+                            </Stack>
+                          )}
+
+                          <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                            <Typography variant="caption" sx={{ fontSize: "0.66rem", color: "text.secondary" }}>
+                              AI-generated response · verify against source document
+                            </Typography>
+                            <Tooltip title="Copy response">
+                              <IconButton
+                                size="small"
+                                aria-label="Copy assistant response"
+                                onClick={() => void handleCopyText(msg.id, msg.text)}
+                                sx={{ color: "text.secondary" }}
+                              >
+                                {copiedId === msg.id ? (
+                                  <CheckRoundedIcon sx={{ fontSize: 15, color: "success.main" }} />
+                                ) : (
+                                  <ContentCopyRoundedIcon sx={{ fontSize: 14 }} />
+                                )}
+                              </IconButton>
+                            </Tooltip>
+                          </Box>
+                        </Box>
+                      )}
+                    </Paper>
+                  )}
                 </Box>
               );
             })}
 
-            {isTyping && (
-              <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, px: 1, py: 0.5 }}>
-                <CircularProgress size={15} sx={{ color: "#EC4899" }} />
+            {isStreaming && (
+              <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, px: 0.5, py: 0.5 }}>
+                <CircularProgress size={15} sx={{ color: MAYUMI_ACCENT }} />
                 <Typography variant="caption" sx={{ color: "text.secondary", fontStyle: "italic", fontSize: "0.76rem" }}>
-                  Mayumi is evaluating archival policies and records metadata...
+                  {streamStatus || "Retrieving grounded archive context…"}
                 </Typography>
               </Box>
             )}
@@ -905,10 +1187,10 @@ export default function DocumentIntelligencePane({
             component="form"
             onSubmit={(e) => {
               e.preventDefault();
-              handleSendMessage();
+              void handleSendMessage();
             }}
             sx={{
-              p: 1.75,
+              p: 1.5,
               borderTop: "1px solid",
               borderColor: "divider",
               bgcolor: "background.paper",
@@ -919,30 +1201,39 @@ export default function DocumentIntelligencePane({
               size="small"
               placeholder={
                 document
-                  ? `Ask Mayumi about ${document.orderNo}, retention, or directives...`
-                  : "Ask Mayumi about archive organization, filing rules, or policies..."
+                  ? `Ask about ${displayOrderNo || document.title}…`
+                  : "Ask about archived records…"
               }
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              disabled={isTyping}
+              disabled={isStreaming}
               slotProps={{
+                htmlInput: { "aria-label": "Ask Mayumi AI a question" },
                 input: {
                   endAdornment: (
                     <InputAdornment position="end">
-                      <IconButton
-                        type="submit"
-                        disabled={!inputText.trim() || isTyping}
-                        size="small"
-                        sx={{
-                          bgcolor: inputText.trim() && !isTyping ? "#EC4899" : "action.disabledBackground",
-                          color: "#fff !important",
-                          "&:hover": { bgcolor: "#DB2777" },
-                          width: 28,
-                          height: 28,
-                        }}
-                      >
-                        <SendRoundedIcon sx={{ fontSize: 15 }} />
-                      </IconButton>
+                      {isStreaming ? (
+                        <Tooltip title="Stop generating">
+                          <IconButton
+                            size="small"
+                            aria-label="Stop generating response"
+                            onClick={cancelStream}
+                            color="error"
+                          >
+                            <StopRoundedIcon sx={{ fontSize: 16 }} />
+                          </IconButton>
+                        </Tooltip>
+                      ) : (
+                        <IconButton
+                          type="submit"
+                          disabled={!inputText.trim()}
+                          size="small"
+                          aria-label="Send message"
+                          color="primary"
+                        >
+                          <SendRoundedIcon sx={{ fontSize: 16 }} />
+                        </IconButton>
+                      )}
                     </InputAdornment>
                   ),
                 },
@@ -954,150 +1245,234 @@ export default function DocumentIntelligencePane({
                 },
               }}
             />
-            <Typography
-              variant="caption"
-              sx={{
-                color: "text.disabled",
-                display: "block",
-                mt: 0.5,
-                textAlign: "center",
-                fontSize: "0.68rem",
-              }}
-            >
-              Mayumi operates as the Document Management Agent for municipal records & statutory compliance.
-            </Typography>
           </Box>
         </Box>
       )}
 
-      {/* 5. TAB 3: AUDIT & COMPLIANCE CONTENT */}
+      {/* 5. TAB 3: PROCESSING & CUSTODY (Real backend pipeline, proposal, and version data — ADR-DOC-02) */}
       {activeTab === "audit" && (
-        <Box sx={{ flex: 1, overflowY: "auto", p: 2.25, display: "flex", flexDirection: "column", gap: 2 }}>
-          <Box>
-            <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
-              Archival Governance & Compliance Checklist
-            </Typography>
-            <Typography variant="caption" sx={{ color: "text.secondary", fontSize: "0.76rem" }}>
-              Automated governance certified by the Document Management Agent.
-            </Typography>
-          </Box>
-
-          <Paper variant="outlined" sx={{ p: 2, borderRadius: 1.5 }}>
-            <Stack spacing={1.75}>
-              {/* Check 1 */}
-              <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1.25 }}>
-                <VerifiedRoundedIcon sx={{ fontSize: 18, color: "success.main", mt: 0.25 }} />
-                <Box sx={{ flex: 1 }}>
-                  <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 700, fontSize: "0.82rem" }}>
-                      Retention Schedule Validation
-                    </Typography>
-                    <Chip label="Compliant" size="small" color="success" sx={{ height: 18, fontSize: "0.64rem", fontWeight: 700 }} />
-                  </Box>
-                  <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.25, fontSize: "0.72rem" }}>
-                    Classified as Permanent Archival Record under Circular No. 2024-01. Active retention schedule valid.
-                  </Typography>
-                </Box>
-              </Box>
-
-              <Divider />
-
-              {/* Check 2 */}
-              <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1.25 }}>
-                <GavelRoundedIcon sx={{ fontSize: 18, color: "primary.main", mt: 0.25 }} />
-                <Box sx={{ flex: 1 }}>
-                  <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 700, fontSize: "0.82rem" }}>
-                      Statutory Precedent Alignment
-                    </Typography>
-                    <Chip label="Verified" size="small" color="primary" sx={{ height: 18, fontSize: "0.64rem", fontWeight: 700 }} />
-                  </Box>
-                  <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.25, fontSize: "0.72rem" }}>
-                    Clauses cross-referenced with Republic Act No. 7160 (Local Government Code).
-                  </Typography>
-                </Box>
-              </Box>
-
-              <Divider />
-
-              {/* Check 3 */}
-              <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1.25 }}>
-                <SecurityOutlinedIcon sx={{ fontSize: 18, color: "#EC4899", mt: 0.25 }} />
-                <Box sx={{ flex: 1 }}>
-                  <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 700, fontSize: "0.82rem" }}>
-                      Chain of Custody & Cryptographic Seal
-                    </Typography>
-                    <Chip label="Certified" size="small" sx={{ bgcolor: alpha("#EC4899", 0.1), color: "#DB2777", height: 18, fontSize: "0.64rem", fontWeight: 700 }} />
-                  </Box>
-                  <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.25, fontSize: "0.72rem" }}>
-                    Cryptographic hash matches municipal records registry. Zero tampering detected.
-                  </Typography>
-                </Box>
-              </Box>
-
-              <Divider />
-
-              {/* Check 4 */}
-              <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1.25 }}>
-                <PlaceOutlinedIcon sx={{ fontSize: 18, color: "#F59E0B", mt: 0.25 }} />
-                <Box sx={{ flex: 1 }}>
-                  <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 700, fontSize: "0.82rem" }}>
-                      Physical Shelf Coordinates Reconciliation
-                    </Typography>
-                    <Chip label="Logged" size="small" color="warning" sx={{ height: 18, fontSize: "0.64rem", fontWeight: 700 }} />
-                  </Box>
-                  <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.25, fontSize: "0.72rem" }}>
-                    Physical binder entry matches registered digital cabinet coordinates ({document ? document.shelfLocation : "Cabinet Archive"}).
-                  </Typography>
-                </Box>
-              </Box>
-            </Stack>
-          </Paper>
-
-          {/* OCR Precision Card */}
-          <Paper variant="outlined" sx={{ p: 2, borderRadius: 1.5 }}>
-            <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 0.75 }}>
-              <Typography variant="body2" sx={{ fontWeight: 700, fontSize: "0.82rem" }}>
-                Optical Character Recognition (OCR) Integrity
+        <Box
+          id="intel-panel-audit"
+          role="tabpanel"
+          aria-labelledby="intel-tab-audit"
+          sx={{ flex: 1, overflowY: "auto", p: 2.25, display: "flex", flexDirection: "column", gap: 2 }}
+        >
+          {!document ? (
+            <Paper variant="outlined" sx={{ p: 3, textAlign: "center", borderRadius: 2 }}>
+              <FactCheckOutlinedIcon sx={{ fontSize: 40, color: "text.secondary", mb: 1 }} />
+              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                No Document Selected
               </Typography>
-              <Typography variant="body2" sx={{ fontWeight: 800, color: document?.ocrAccuracy ? "success.main" : "text.secondary", fontSize: "0.82rem" }}>
-                {document?.ocrAccuracy ? `${document.ocrAccuracy}%` : "Not available"}
+              <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.5 }}>
+                Select a document to inspect its ingestion status, Alon review proposal, and version history.
               </Typography>
-            </Box>
-            {document?.ocrAccuracy ? (
-              <LinearProgress
-                variant="determinate"
-                value={document.ocrAccuracy}
-                color="success"
-                sx={{ height: 5, borderRadius: 1 }}
-              />
-            ) : null}
-          </Paper>
+            </Paper>
+          ) : (
+            <>
+              {/* Ingestion & Pipeline Status */}
+              <Paper variant="outlined" sx={{ p: 1.75, borderRadius: 1.5 }}>
+                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", mb: 1.25 }}>
+                  <Typography variant="caption" sx={{ fontWeight: 700, textTransform: "uppercase", color: "text.secondary" }}>
+                    Ingestion Pipeline
+                  </Typography>
+                  <Chip
+                    label={document.status}
+                    size="small"
+                    color={
+                      document.status === "Indexed"
+                        ? "success"
+                        : document.status === "Failed"
+                        ? "error"
+                        : "info"
+                    }
+                    sx={{ height: 20, fontSize: "0.68rem", fontWeight: 700 }}
+                  />
+                </Stack>
 
-          <Button
-            variant="outlined"
-            color="primary"
-            fullWidth
-            size="small"
-            onClick={() => {
-              setNotification("Compliance and governance audit certificate exported.");
-              setTimeout(() => setNotification(null), 3000);
-            }}
-            startIcon={<FactCheckOutlinedIcon sx={{ fontSize: 16 }} />}
-            sx={{ borderRadius: 1.5, textTransform: "none", fontWeight: 700, py: 0.8, mt: "auto" }}
-          >
-            Export Compliance Audit Report
-          </Button>
+                <Stack spacing={0.85}>
+                  <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>Pipeline Stage:</Typography>
+                    <Typography variant="caption" sx={{ fontWeight: 700, textAlign: "right" }}>
+                      {document.ingestionStatus || "Not reported"}
+                    </Typography>
+                  </Box>
+                  <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>Document Type:</Typography>
+                    <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                      {document.docType || "Not classified yet"}
+                    </Typography>
+                  </Box>
+                  {document.classificationStatus && (
+                    <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                      <Typography variant="caption" sx={{ color: "text.secondary" }}>Classification:</Typography>
+                      <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                        {document.classificationStatus}
+                      </Typography>
+                    </Box>
+                  )}
+                  <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>OCR Accuracy:</Typography>
+                    <Typography
+                      variant="caption"
+                      sx={{ fontWeight: 700, color: document.ocrAccuracy > 0 ? "success.main" : "text.secondary" }}
+                    >
+                      {document.ocrAccuracy > 0 ? `${document.ocrAccuracy}%` : "Not reported"}
+                    </Typography>
+                  </Box>
+                </Stack>
+
+                {document.ocrAccuracy > 0 && (
+                  <LinearProgress
+                    variant="determinate"
+                    value={Math.min(100, document.ocrAccuracy)}
+                    color="success"
+                    sx={{ height: 5, borderRadius: 1, mt: 1.25 }}
+                  />
+                )}
+              </Paper>
+
+              {/* Alon Archive Review Proposal */}
+              <Paper variant="outlined" sx={{ p: 1.75, borderRadius: 1.5 }}>
+                <Typography
+                  variant="caption"
+                  sx={{ fontWeight: 700, textTransform: "uppercase", color: "text.secondary", display: "block", mb: 1 }}
+                >
+                  Alon Archive Review
+                </Typography>
+
+                {proposalQuery.isPending ? (
+                  <Stack spacing={1}>
+                    <Skeleton variant="text" width="60%" />
+                    <Skeleton variant="rounded" height={32} />
+                  </Stack>
+                ) : proposalQuery.error ? (
+                  <Alert severity="warning" sx={{ fontSize: "0.76rem" }}>
+                    Could not load archive review status.
+                  </Alert>
+                ) : !proposalQuery.data ? (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    No archive review proposal is recorded for this version yet.
+                  </Typography>
+                ) : (
+                  <Stack spacing={1}>
+                    <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
+                      <Typography variant="caption" sx={{ color: "text.secondary" }}>Review Status:</Typography>
+                      <Chip
+                        size="small"
+                        label={proposalQuery.data.status}
+                        color={
+                          proposalQuery.data.status === "accepted" || proposalQuery.data.status === "edited"
+                            ? "success"
+                            : proposalQuery.data.status === "failed" || proposalQuery.data.status === "rejected"
+                            ? "error"
+                            : "warning"
+                        }
+                        sx={{ height: 20, fontSize: "0.68rem", fontWeight: 700, textTransform: "capitalize" }}
+                      />
+                    </Stack>
+
+                    {proposalQuery.data.proposal?.document_type && (
+                      <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                        <Typography variant="caption" sx={{ color: "text.secondary" }}>Proposed Type:</Typography>
+                        <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                          {proposalQuery.data.proposal.document_type}
+                        </Typography>
+                      </Box>
+                    )}
+
+                    {proposalQuery.data.needs_human_review && (
+                      <Alert severity="info" sx={{ py: 0.25, fontSize: "0.74rem" }}>
+                        Flagged for human verification in Archive Review.
+                      </Alert>
+                    )}
+
+                    <Button
+                      component={Link}
+                      href={`/archive-review?proposal=${proposalQuery.data.id}`}
+                      variant="outlined"
+                      size="small"
+                      endIcon={<OpenInNewRoundedIcon sx={{ fontSize: 14 }} />}
+                      fullWidth
+                    >
+                      Open in Archive Review
+                    </Button>
+                  </Stack>
+                )}
+              </Paper>
+
+              {/* Version History */}
+              <Paper variant="outlined" sx={{ p: 1.75, borderRadius: 1.5 }}>
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", mb: 1.25 }}>
+                  <HistoryRoundedIcon sx={{ fontSize: 16, color: "text.secondary" }} />
+                  <Typography variant="caption" sx={{ fontWeight: 700, textTransform: "uppercase", color: "text.secondary" }}>
+                    Version History ({document.versions?.length ?? 1})
+                  </Typography>
+                </Stack>
+
+                {document.versions && document.versions.length > 0 ? (
+                  <Stack spacing={1} divider={<Divider />}>
+                    {document.versions.map((ver) => (
+                      <Box key={ver.id}>
+                        <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", gap: 1 }}>
+                          <Typography variant="caption" noWrap sx={{ fontWeight: 700 }}>
+                            v{ver.versionNumber}.0 · {ver.fileName}
+                          </Typography>
+                          {ver.isCurrent && (
+                            <Chip label="Current" size="small" color="primary" sx={{ height: 18, fontSize: "0.64rem" }} />
+                          )}
+                        </Stack>
+                        <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+                          {ver.fileSize} · {ver.status}
+                          {ver.uploadedByName ? ` · ${ver.uploadedByName}` : ""}
+                        </Typography>
+                      </Box>
+                    ))}
+                  </Stack>
+                ) : (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    {document.version} · {document.fileSize}
+                  </Typography>
+                )}
+              </Paper>
+
+              {/* Custody Metadata */}
+              <Paper variant="outlined" sx={{ p: 1.75, borderRadius: 1.5 }}>
+                <Typography
+                  variant="caption"
+                  sx={{ fontWeight: 700, textTransform: "uppercase", color: "text.secondary", display: "block", mb: 1 }}
+                >
+                  Custody & Retention
+                </Typography>
+                <Stack spacing={0.75}>
+                  <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>Clearance Tier:</Typography>
+                    <Typography variant="caption" sx={{ fontWeight: 700 }}>{document.clearance}</Typography>
+                  </Box>
+                  <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>Physical Location:</Typography>
+                    <Typography variant="caption" sx={{ fontWeight: 600, textAlign: "right" }}>
+                      {document.shelfLocation || "Not assigned"}
+                    </Typography>
+                  </Box>
+                  <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>Date Added:</Typography>
+                    <Typography variant="caption" sx={{ fontWeight: 600 }}>{document.ingestedDate || "—"}</Typography>
+                  </Box>
+                  {document.updatedAt && (
+                    <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+                      <Typography variant="caption" sx={{ color: "text.secondary" }}>Last Updated:</Typography>
+                      <Typography variant="caption" sx={{ fontWeight: 600 }}>{document.updatedAt}</Typography>
+                    </Box>
+                  )}
+                </Stack>
+              </Paper>
+            </>
+          )}
         </Box>
       )}
     </Box>
   );
 
-  // Responsive Presentation:
-  // On Desktop (lg+): Docked 3rd column pane alongside central documents grid (Zero content occlusion).
-  // On Mobile / Tablet (< lg): Slide-over Drawer.
   if (isMobile) {
     return (
       <Drawer
@@ -1109,7 +1484,6 @@ export default function DocumentIntelligencePane({
             sx: {
               width: { xs: "100%", sm: 460 },
               bgcolor: "background.paper",
-              boxShadow: "0 0 28px rgba(0,0,0,0.2)",
             },
           },
         }}
@@ -1125,6 +1499,7 @@ export default function DocumentIntelligencePane({
       sx={{
         width: isExpanded ? { lg: "580px", xl: "640px" } : { lg: "380px", xl: "420px" },
         transition: "width 0.22s cubic-bezier(0.4, 0, 0.2, 1)",
+        "@media (prefers-reduced-motion: reduce)": { transition: "none" },
         height: "100%",
         display: "flex",
         flexDirection: "column",

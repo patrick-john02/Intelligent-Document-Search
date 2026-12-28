@@ -8,28 +8,54 @@ import Stack from "@mui/material/Stack";
 import Chip from "@mui/material/Chip";
 import Button from "@mui/material/Button";
 import Divider from "@mui/material/Divider";
+import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
 import { ArchiveDocument } from "./types";
-import { formatOrderNo } from "./documentsUtils";
+import { formatOrderNo, getClearanceChipColor } from "./documentsUtils";
 
 interface CabinetMapViewProps {
   documents: ArchiveDocument[];
   selectedDocId?: string | number | null;
   onSelectDoc: (doc: ArchiveDocument | null) => void;
+  onOpenPreview?: (doc: ArchiveDocument) => void;
 }
 
-const DEFAULT_CABINETS = ["Cabinet A", "Cabinet B", "Cabinet C", "Cabinet D"];
+const UNASSIGNED_KEY = "__UNASSIGNED__";
 
 export default function CabinetMapView({
   documents,
   selectedDocId,
   onSelectDoc,
+  onOpenPreview,
 }: CabinetMapViewProps) {
-  const cabinets = useMemo(() => {
-    const discovered = Array.from(
-      new Set(documents.map((d) => d.cabinet.trim()).filter(Boolean))
-    );
-    const merged = Array.from(new Set([...DEFAULT_CABINETS, ...discovered]));
-    return merged;
+  const cabinetGroups = useMemo(() => {
+    const map = new Map<string, ArchiveDocument[]>();
+    const unassigned: ArchiveDocument[] = [];
+
+    documents.forEach((doc) => {
+      const cab = doc.cabinet.trim();
+      if (!cab) {
+        unassigned.push(doc);
+        return;
+      }
+      const list = map.get(cab) ?? [];
+      list.push(doc);
+      map.set(cab, list);
+    });
+
+    const sorted = Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, docs]) => ({ key: name, title: name, subtitle: "Physical Storage Unit", docs }));
+
+    if (unassigned.length > 0) {
+      sorted.push({
+        key: UNASSIGNED_KEY,
+        title: "Unassigned Location",
+        subtitle: "Records without parsed cabinet coordinates",
+        docs: unassigned,
+      });
+    }
+
+    return sorted;
   }, [documents]);
 
   return (
@@ -40,123 +66,129 @@ export default function CabinetMapView({
         gridTemplateColumns: { xs: "1fr", md: "1fr 1fr" },
         gap: 2,
         width: "100%",
-        overflowY: "auto",
-        pr: 0.5,
+        overflowY: { xs: "visible", md: "auto" },
+        pr: { md: 0.5 },
+        pb: 4,
       }}
     >
-      {cabinets.map((cabinetName) => {
-        const cabinetDocs = documents.filter((d) => d.cabinet === cabinetName);
-
-        return (
-          <Paper
-            key={cabinetName}
-            variant="outlined"
-            sx={{
-              p: 2,
-              borderRadius: 1.5,
-              bgcolor: "background.paper",
-              borderColor: "divider",
-              display: "flex",
-              flexDirection: "column",
-            }}
-          >
-            <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 1.5 }}>
-              <Box>
-                <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>
-                  {cabinetName}
-                </Typography>
-                <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                  Physical Storage Unit
-                </Typography>
-              </Box>
-
-              <Chip
-                label={`${cabinetDocs.length} ${cabinetDocs.length === 1 ? "Document" : "Documents"}`}
-                size="small"
-                color={cabinetDocs.length > 0 ? "primary" : "default"}
-                variant={cabinetDocs.length > 0 ? "filled" : "outlined"}
-                sx={{ height: 22, fontSize: "0.72rem", fontWeight: 700, borderRadius: 1 }}
-              />
+      {cabinetGroups.map((group) => (
+        <Paper
+          key={group.key}
+          variant="outlined"
+          sx={{
+            p: 2,
+            borderRadius: 1.5,
+            bgcolor: "background.paper",
+            borderColor: "divider",
+            display: "flex",
+            flexDirection: "column",
+          }}
+        >
+          <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 1, mb: 1.5 }}>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="subtitle1" noWrap sx={{ fontWeight: 800 }}>
+                {group.title}
+              </Typography>
+              <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                {group.subtitle}
+              </Typography>
             </Box>
 
-            <Divider sx={{ mb: 1.5 }} />
+            <Chip
+              label={`${group.docs.length} ${group.docs.length === 1 ? "Document" : "Documents"}`}
+              size="small"
+              color="primary"
+              variant="filled"
+              sx={{ height: 22, fontSize: "0.72rem", fontWeight: 700, borderRadius: 1, flexShrink: 0 }}
+            />
+          </Box>
 
-            <Stack spacing={1.5} sx={{ flexGrow: 1 }}>
-              {cabinetDocs.length > 0 ? (
-                cabinetDocs.map((doc) => {
-                  const isSelected = selectedDocId === doc.id;
-                  const displayOrderNo = formatOrderNo(doc.orderNo);
-                  const metaParts = [
-                    displayOrderNo ? `Order: ${displayOrderNo}` : "",
-                    doc.seriesYear ? `Series ${doc.seriesYear}` : "",
-                    doc.category,
-                  ].filter(Boolean);
+          <Divider sx={{ mb: 1.5 }} />
 
-                  return (
-                    <Paper
-                      key={doc.id}
+          <Stack spacing={1.5} sx={{ flexGrow: 1 }}>
+            {group.docs.map((doc) => {
+              const isSelected = selectedDocId === doc.id;
+              const displayOrderNo = formatOrderNo(doc.orderNo);
+              const metaParts = [
+                displayOrderNo ? `Order: ${displayOrderNo}` : "",
+                doc.seriesYear ? `Series ${doc.seriesYear}` : "",
+                doc.category,
+              ].filter(Boolean);
+
+              return (
+                <Paper
+                  key={doc.id}
+                  variant="outlined"
+                  sx={{
+                    p: 1.5,
+                    borderRadius: 1.5,
+                    bgcolor: isSelected ? "action.selected" : "action.hover",
+                    borderColor: isSelected ? "primary.main" : "divider",
+                    borderLeft: isSelected ? "3px solid" : "1px solid",
+                    borderLeftColor: isSelected ? "primary.main" : "divider",
+                    transition: "border-color 0.15s ease",
+                    "&:hover": { borderColor: "primary.main" },
+                  }}
+                >
+                  <Stack direction="row" spacing={1} sx={{ alignItems: "flex-start", justifyContent: "space-between", mb: 0.25 }}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700, fontSize: "0.85rem", color: "text.primary" }}>
+                      {doc.title}
+                    </Typography>
+                    <Chip
+                      label={doc.clearance}
+                      size="small"
+                      color={getClearanceChipColor(doc.clearance)}
                       variant="outlined"
-                      sx={{
-                        p: 1.5,
-                        borderRadius: 1.5,
-                        bgcolor: isSelected ? "action.selected" : "action.hover",
-                        borderColor: isSelected ? "primary.main" : "divider",
-                        borderLeft: isSelected ? "3px solid" : "1px solid",
-                        borderLeftColor: isSelected ? "primary.main" : "divider",
-                        transition: "border-color 0.15s ease",
-                        "&:hover": { borderColor: "primary.main" },
-                      }}
-                    >
-                      <Typography variant="subtitle2" sx={{ fontWeight: 700, fontSize: "0.85rem", color: "text.primary", mb: 0.25 }}>
-                        {doc.title}
-                      </Typography>
+                      sx={{ height: 18, fontSize: "0.64rem", fontWeight: 700, borderRadius: 1, flexShrink: 0 }}
+                    />
+                  </Stack>
 
-                      {metaParts.length > 0 && (
-                        <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 600, display: "block", mb: 1 }}>
-                          {metaParts.join(" · ")}
-                        </Typography>
-                      )}
+                  {metaParts.length > 0 && (
+                    <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 600, display: "block", mb: 1 }}>
+                      {metaParts.join(" · ")}
+                    </Typography>
+                  )}
 
-                      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 1 }}>
-                        <Typography variant="caption" sx={{ fontWeight: 700, color: "primary.main" }}>
-                          {[doc.shelf, doc.folder].filter(Boolean).join(" · ") || doc.shelfLocation}
-                        </Typography>
+                  <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 1 }}>
+                    <Typography variant="caption" sx={{ fontWeight: 700, color: "primary.main" }}>
+                      {[doc.shelf, doc.folder].filter(Boolean).join(" · ") || doc.shelfLocation || "Location not specified"}
+                    </Typography>
 
+                    <Stack direction="row" spacing={0.75}>
+                      {onOpenPreview && (
                         <Button
                           size="small"
-                          variant="outlined"
+                          variant="text"
+                          startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 15 }} />}
                           onClick={(e) => {
                             e.stopPropagation();
                             onSelectDoc(doc);
+                            onOpenPreview(doc);
                           }}
                           sx={{ fontSize: "0.72rem", py: 0.25, px: 1 }}
                         >
-                          Select Record
+                          Preview
                         </Button>
-                      </Box>
-                    </Paper>
-                  );
-                })
-              ) : (
-                <Box
-                  sx={{
-                    p: 3,
-                    textAlign: "center",
-                    border: "1px dashed",
-                    borderColor: "divider",
-                    borderRadius: 1.5,
-                    my: "auto",
-                  }}
-                >
-                  <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
-                    No documents currently filed in {cabinetName}.
-                  </Typography>
-                </Box>
-              )}
-            </Stack>
-          </Paper>
-        );
-      })}
+                      )}
+                      <Button
+                        size="small"
+                        variant={isSelected ? "contained" : "outlined"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectDoc(doc);
+                        }}
+                        sx={{ fontSize: "0.72rem", py: 0.25, px: 1 }}
+                      >
+                        {isSelected ? "Selected" : "Inspect"}
+                      </Button>
+                    </Stack>
+                  </Box>
+                </Paper>
+              );
+            })}
+          </Stack>
+        </Paper>
+      ))}
     </Box>
   );
 }

@@ -1,43 +1,47 @@
 "use client";
 
 import { useState, useCallback, useEffect, useMemo } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import dayjs, { Dayjs } from "dayjs";
-import { alpha } from "@mui/material/styles";
 
 import {
   ArchiveDocument,
-  ArchiveFolder,
   DocumentSortOption,
   DocumentClearanceFilterOption,
   Notice,
   NoticeSeverity,
 } from "./types";
-import { INITIAL_FOLDERS } from "./mockData";
 import { parseSizeInBytes } from "./documentsUtils";
 import {
-  ApiDocument,
   deleteDocument,
   getAllDocuments,
   getDeletedDocuments,
+  listCategories,
   restoreDocument,
 } from "@/lib/documentsApi";
 import { ApiError } from "@/lib/api";
+import { CACHE_POLICY, queryKeys, STALE_TIMES } from "@/lib/queryKeys";
 import { apiDocumentToArchive } from "./documentMapper";
-
-const STATUS_POLL_MS = 10000;
 
 export interface DocumentActionResult {
   ok: boolean;
   error?: string;
 }
 
-const errorMessage = (err: unknown) => (err instanceof Error ? err.message : "Unexpected error");
+export interface DocumentBreadcrumbItem {
+  id: string;
+  label: string;
+  type: "root" | "category" | "cabinet";
+}
+
+const errorMessage = (err: unknown) =>
+  err instanceof Error ? err.message : "Unexpected error";
 
 function mapMutationError(err: unknown, action: "delete" | "restore"): string {
   if (err instanceof ApiError) {
     if (err.status === 403) {
       return action === "delete"
-        ? "You do not have permission to move this record to the Retention Vault. Only the uploader or an administrator can perform this action."
+        ? "You do not have permission to move this record to the Retention Vault. Only the uploader or an authorized records administrator can perform this action."
         : "You do not have permission to restore this record.";
     }
     if (err.status === 404) {
@@ -49,20 +53,33 @@ function mapMutationError(err: unknown, action: "delete" | "restore"): string {
   return errorMessage(err);
 }
 
-// Folders have no backend yet, so a document's folderId only lives in this session.
-// Carry it over when server data replaces the local copy.
-const keepFolder = (doc: ArchiveDocument, old?: ArchiveDocument): ArchiveDocument =>
-  old ? { ...doc, folderId: old.folderId } : doc;
-
 export function useDocumentsManager() {
-  const [documents, setDocuments] = useState<ArchiveDocument[]>([]);
-  const [isLoadingDocuments, setIsLoadingDocuments] = useState(true);
-  const [documentsError, setDocumentsError] = useState<string | null>(null);
-  const [vaultError, setVaultError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+
+  const [optimisticDocs, setOptimisticDocs] = useState<ArchiveDocument[]>([]);
   const [mutatingDocIds, setMutatingDocIds] = useState<Set<string | number>>(() => new Set());
-  const [folders, setFolders] = useState<ArchiveFolder[]>(INITIAL_FOLDERS);
-  const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
-  const [selectedDoc, setSelectedDoc] = useState<ArchiveDocument | null>(null);
+  const [selectedDocId, setSelectedDocId] = useState<string | number | null>(null);
+  const [selectedDocOverride, setSelectedDocOverride] = useState<ArchiveDocument | null>(null);
+
+  // View & Filter State
+  const [viewMode, setViewMode] = useState<"grid" | "list" | "cabinet">("grid");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedCategory, setSelectedCategory] = useState("All");
+  const [selectedCabinet, setSelectedCabinet] = useState("All");
+  const [selectedFileType, setSelectedFileType] = useState<string>("All");
+  const [selectedClearance, setSelectedClearance] = useState<DocumentClearanceFilterOption>("All");
+  const [sortBy, setSortBy] = useState<DocumentSortOption>("date-desc");
+  const [fromDate, setFromDate] = useState<Dayjs | null>(null);
+  const [toDate, setToDate] = useState<Dayjs | null>(null);
+  const [isDeletedMode, setIsDeletedMode] = useState<boolean>(false);
+
+  // Snackbar feedback
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const notify = useCallback(
+    (message: string, severity: NoticeSeverity = "success") => setNotice({ message, severity }),
+    []
+  );
+  const dismissNotice = useCallback(() => setNotice(null), []);
 
   const setDocMutating = useCallback((id: string | number, active: boolean) => {
     setMutatingDocIds((prev) => {
@@ -73,202 +90,200 @@ export function useDocumentsManager() {
     });
   }, []);
 
-  // Snackbar feedback
-  const [notice, setNotice] = useState<Notice | null>(null);
-  const notify = useCallback(
-    (message: string, severity: NoticeSeverity = "success") => setNotice({ message, severity }),
-    []
-  );
-  const dismissNotice = useCallback(() => setNotice(null), []);
+  // ---------- Server Queries (TanStack Query, cleared automatically on logout/user switch) ----------
 
-  // Load active documents and Retention Vault independently so a vault failure never blocks active records.
-  const refreshDocuments = useCallback(
-    () =>
-      Promise.all([
-        getAllDocuments(),
-        getDeletedDocuments()
-          .then((items) => {
-            setVaultError(null);
-            return items;
+  const activeQuery = useQuery({
+    queryKey: queryKeys.documents.list(),
+    queryFn: getAllDocuments,
+    select: (items) => items.map(apiDocumentToArchive),
+    staleTime: STALE_TIMES.documentsSettled,
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      const hasProcessing = Array.isArray(data)
+        ? data.some((doc) => {
+            const current = doc.versions.find((v) => v.is_current) ?? doc.versions[0];
+            const status = (current?.status || "").toLowerCase();
+            return Boolean(status && status !== "indexed" && !status.startsWith("failed"));
           })
-          .catch((err): ApiDocument[] => {
-            setVaultError(errorMessage(err));
-            return [];
-          }),
-      ])
-        .then(([active, deleted]) => {
-          const fresh = [...active, ...deleted].map(apiDocumentToArchive);
+        : false;
+      return hasProcessing ? CACHE_POLICY.documentsPollMs : false;
+    },
+    refetchIntervalInBackground: false,
+  });
 
-          setDocuments((prev) => {
-            const local = new Map(prev.map((d) => [d.id, d]));
-            return fresh.map((d) => keepFolder(d, local.get(d.id)));
-          });
-          setSelectedDoc((prev) => {
-            if (!prev) return null;
-            const match = fresh.find((d) => d.id === prev.id);
-            return match ? keepFolder(match, prev) : null;
-          });
-          setDocumentsError(null);
-        })
-        .catch((err) => setDocumentsError(errorMessage(err)))
-        .finally(() => setIsLoadingDocuments(false)),
+  const deletedQuery = useQuery({
+    queryKey: queryKeys.documents.deleted(),
+    queryFn: getDeletedDocuments,
+    select: (items) => items.map(apiDocumentToArchive),
+    staleTime: STALE_TIMES.documentsSettled,
+  });
+
+  const categoriesQuery = useQuery({
+    queryKey: queryKeys.categories.all,
+    queryFn: listCategories,
+    staleTime: STALE_TIMES.categories,
+  });
+
+  // Drop optimistic entries once the server list contains their document ID
+  const serverActiveDocs = useMemo(() => activeQuery.data ?? [], [activeQuery.data]);
+  const serverDeletedDocs = useMemo(() => deletedQuery.data ?? [], [deletedQuery.data]);
+
+  const activeDocuments = useMemo(() => {
+    const serverIds = new Set(serverActiveDocs.map((d) => String(d.id)));
+    const pendingOptimistic = optimisticDocs.filter((d) => !serverIds.has(String(d.id)));
+    return [...pendingOptimistic, ...serverActiveDocs];
+  }, [optimisticDocs, serverActiveDocs]);
+
+  const documents = useMemo(
+    () => [...activeDocuments, ...serverDeletedDocs],
+    [activeDocuments, serverDeletedDocs]
+  );
+
+  const isLoadingDocuments = isDeletedMode ? deletedQuery.isPending : activeQuery.isPending;
+  const documentsError = activeQuery.error ? errorMessage(activeQuery.error) : null;
+  const vaultError = deletedQuery.error ? errorMessage(deletedQuery.error) : null;
+  const activeViewError = isDeletedMode ? vaultError : documentsError;
+
+  const refreshDocuments = useCallback(async () => {
+    await Promise.all([activeQuery.refetch(), deletedQuery.refetch()]);
+  }, [activeQuery, deletedQuery]);
+
+  // Selected document derives cleanly from fresh server data, preserving richer detail versions
+  const selectedDoc = useMemo(() => {
+    if (selectedDocId === null) return null;
+    const fresh = documents.find((d) => String(d.id) === String(selectedDocId));
+    const override =
+      selectedDocOverride && String(selectedDocOverride.id) === String(selectedDocId)
+        ? selectedDocOverride
+        : null;
+    if (fresh && override) {
+      return {
+        ...fresh,
+        versions: fresh.versions && fresh.versions.length > 0 ? fresh.versions : override.versions,
+      };
+    }
+    return fresh ?? override;
+  }, [documents, selectedDocId, selectedDocOverride]);
+
+  const setSelectedDoc = useCallback((doc: ArchiveDocument | null) => {
+    setSelectedDocId(doc ? doc.id : null);
+    setSelectedDocOverride(doc);
+  }, []);
+
+  // ---------- URL Sync for Category / Cabinet Navigation ----------
+
+  const syncLocationToUrl = useCallback(
+    (category: string, cabinet: string, pushToHistory = true) => {
+      if (typeof window === "undefined") return;
+      const params = new URLSearchParams(window.location.search);
+      params.delete("folder"); // remove legacy mock folder param if present
+      if (category !== "All") params.set("category", category);
+      else params.delete("category");
+
+      if (cabinet !== "All") params.set("cabinet", cabinet);
+      else params.delete("cabinet");
+
+      const qs = params.toString() ? `?${params.toString()}` : "";
+      const newUrl = `${window.location.pathname}${qs}`;
+      if (pushToHistory) {
+        window.history.pushState({ category, cabinet }, "", newUrl);
+      } else {
+        window.history.replaceState({ category, cabinet }, "", newUrl);
+      }
+    },
     []
   );
 
   useEffect(() => {
-    void refreshDocuments();
-  }, [refreshDocuments]);
+    if (typeof window === "undefined") return;
 
-  // Poll while uploads are still going through OCR / chunking / embedding
-  const hasProcessing = documents.some((d) => d.status === "Processing");
-  useEffect(() => {
-    if (!hasProcessing) return;
-    const timer = setInterval(() => void refreshDocuments(), STATUS_POLL_MS);
-    return () => clearInterval(timer);
-  }, [hasProcessing, refreshDocuments]);
-  const [viewMode, setViewMode] = useState<"grid" | "list" | "cabinet">("grid");
+    const readFromUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      setSelectedCategory(params.get("category") || "All");
+      setSelectedCabinet(params.get("cabinet") || "All");
+    };
 
-  // Filters & Search
-  const [searchQuery, setSearchQuery] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState("All");
-  const [selectedCabinet, setSelectedCabinet] = useState("All");
-  const [selectedFileType, setSelectedFileType] = useState<string>("All");
-  const [selectedClearance, setSelectedClearance] = useState<DocumentClearanceFilterOption>("All");
-  const [sortBy, setSortBy] = useState<DocumentSortOption>("date-desc");
-  const [fromDate, setFromDate] = useState<Dayjs | null>(null);
-  const [toDate, setToDate] = useState<Dayjs | null>(null);
+    readFromUrl();
+    window.addEventListener("popstate", readFromUrl);
+    return () => window.removeEventListener("popstate", readFromUrl);
+  }, []);
 
-  // Soft-delete toggle mode
-  const [isDeletedMode, setIsDeletedMode] = useState<boolean>(false);
-
-  // ---------- Visibility rules (the single source of truth for "active" vs "vault") ----------
-
-  const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
-
-  // True when the folder or any of its ancestors is soft-deleted.
-  // Deleting a folder hides everything under it without rewriting each document's own
-  // deleted state, so restoring the folder can't resurrect individually deleted records.
-  const isFolderHidden = useCallback(
-    (folderId: string | null | undefined) => {
-      const visited = new Set<string>();
-      let id = folderId ?? null;
-      while (id && !visited.has(id)) {
-        visited.add(id); // guards against a parentId cycle
-        const folder = folderById.get(id);
-        if (!folder) return false;
-        if (folder.isDeleted) return true;
-        id = folder.parentId;
-      }
-      return false;
+  const navigateToScope = useCallback(
+    (nextCategory: string, nextCabinet: string) => {
+      setSelectedCategory(nextCategory);
+      setSelectedCabinet(nextCabinet);
+      syncLocationToUrl(nextCategory, nextCabinet, true);
     },
-    [folderById]
+    [syncLocationToUrl]
   );
 
-  // Active mode: not deleted and not inside a deleted folder.
-  // Vault mode: documents deleted on the server, and folders deleted directly.
+  const handleSelectCategory = useCallback(
+    (category: string) => {
+      navigateToScope(category, "All");
+    },
+    [navigateToScope]
+  );
+
+  const handleSelectCabinet = useCallback(
+    (cabinet: string) => {
+      navigateToScope("All", cabinet);
+    },
+    [navigateToScope]
+  );
+
+  const navigateToRoot = useCallback(() => {
+    navigateToScope("All", "All");
+    setSelectedFileType("All");
+  }, [navigateToScope]);
+
+  // ---------- Derived Archive Collections ----------
+
   const visibleDocuments = useMemo(
-    () =>
-      documents.filter((d) =>
-        isDeletedMode ? Boolean(d.isDeleted) : !d.isDeleted && !isFolderHidden(d.folderId)
-      ),
-    [documents, isDeletedMode, isFolderHidden]
-  );
-  const visibleFolders = useMemo(
-    () => folders.filter((f) => (isDeletedMode ? Boolean(f.isDeleted) : !isFolderHidden(f.id))),
-    [folders, isDeletedMode, isFolderHidden]
+    () => (isDeletedMode ? serverDeletedDocs : activeDocuments),
+    [isDeletedMode, serverDeletedDocs, activeDocuments]
   );
 
-  // Soft-deleted counts
-  const deletedDocCount = useMemo(
-    () => documents.filter((d) => Boolean(d.isDeleted)).length,
-    [documents]
-  );
-  const deletedFolderCount = useMemo(
-    () => folders.filter((f) => Boolean(f.isDeleted)).length,
-    [folders]
-  );
-  const totalDeletedCount = deletedDocCount + deletedFolderCount;
+  const totalDeletedCount = serverDeletedDocs.length;
 
-  // Clearance counts
-  const clearanceCounts = useMemo(() => {
-    const countOf = (clearance: string) =>
+  const categories = useMemo(
+    () => (categoriesQuery.data ?? []).map((c) => c.name),
+    [categoriesQuery.data]
+  );
+
+  const availableCabinets = useMemo(() => {
+    const names = new Set<string>();
+    activeDocuments.forEach((doc) => {
+      const cab = doc.cabinet.trim();
+      if (cab) names.add(cab);
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [activeDocuments]);
+
+  const clearanceCounts = useMemo<Record<DocumentClearanceFilterOption, number>>(() => {
+    const countOf = (clearance: DocumentClearanceFilterOption) =>
       visibleDocuments.filter((d) => d.clearance === clearance).length;
     return {
       All: visibleDocuments.length,
       Public: countOf("Public"),
       Internal: countOf("Internal"),
-      Restricted: countOf("Restricted"),
       Confidential: countOf("Confidential"),
+      Secret: countOf("Secret"),
+      "Top Secret": countOf("Top Secret"),
     };
   }, [visibleDocuments]);
 
-  // Folder navigation helper with URL query sync
-  const navigateToFolder = useCallback((folderId: string | null, pushToHistory = true) => {
-    setCurrentFolderId(folderId);
-
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      if (folderId) {
-        params.set("folder", folderId);
-      } else {
-        params.delete("folder");
-      }
-      const queryString = params.toString() ? `?${params.toString()}` : "";
-      const newUrl = `${window.location.pathname}${queryString}`;
-
-      if (pushToHistory) {
-        window.history.pushState({ folderId }, "", newUrl);
-      } else {
-        window.history.replaceState({ folderId }, "", newUrl);
-      }
+  const breadcrumbTrail = useMemo<DocumentBreadcrumbItem[]>(() => {
+    const trail: DocumentBreadcrumbItem[] = [
+      { id: "root", label: isDeletedMode ? "Retention Vault" : "All Documents", type: "root" },
+    ];
+    if (selectedCategory !== "All") {
+      trail.push({ id: `cat:${selectedCategory}`, label: selectedCategory, type: "category" });
+    } else if (selectedCabinet !== "All") {
+      trail.push({ id: `cab:${selectedCabinet}`, label: selectedCabinet, type: "cabinet" });
     }
-  }, []);
+    return trail;
+  }, [isDeletedMode, selectedCategory, selectedCabinet]);
 
-  // Sync folder navigation with browser Back/Forward buttons & URL on load
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-
-    const params = new URLSearchParams(window.location.search);
-    const initialFolder = params.get("folder");
-    if (initialFolder) {
-      setCurrentFolderId(initialFolder);
-    }
-
-    const handlePopState = (event: PopStateEvent) => {
-      const currentParams = new URLSearchParams(window.location.search);
-      const folderFromUrl =
-        currentParams.get("folder") || (event.state && event.state.folderId) || null;
-      setCurrentFolderId(folderFromUrl);
-    };
-
-    window.addEventListener("popstate", handlePopState);
-    return () => {
-      window.removeEventListener("popstate", handlePopState);
-    };
-  }, []);
-
-  // Current Active Folder Object
-  const currentFolder = useMemo(() => {
-    return folders.find((f) => f.id === currentFolderId) || null;
-  }, [folders, currentFolderId]);
-
-  // Breadcrumbs Trail
-  const breadcrumbTrail = useMemo(() => {
-    const trail: { id: string | null; name: string }[] = [{ id: null, name: "Home" }];
-    if (!currentFolderId) return trail;
-
-    const path: { id: string; name: string }[] = [];
-    let curr = folders.find((f) => f.id === currentFolderId);
-
-    while (curr) {
-      path.unshift({ id: curr.id, name: curr.name });
-      curr = curr.parentId ? folders.find((f) => f.id === curr?.parentId) : undefined;
-    }
-
-    return [...trail, ...path];
-  }, [currentFolderId, folders]);
-
-  // Filtered & Sorted documents
   const filteredDocuments = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
 
@@ -278,18 +293,25 @@ export function useDocumentsManager() {
         doc.title.toLowerCase().includes(query) ||
         doc.orderNo.toLowerCase().includes(query) ||
         doc.shelfLocation.toLowerCase().includes(query) ||
+        (doc.fileName || "").toLowerCase().includes(query) ||
+        doc.category.toLowerCase().includes(query) ||
         doc.summary.toLowerCase().includes(query);
 
       const matchesCategory = selectedCategory === "All" || doc.category === selectedCategory;
-      const matchesCabinet = selectedCabinet === "All" || doc.cabinet === selectedCabinet;
+      const matchesCabinet =
+        selectedCabinet === "All" ||
+        (selectedCabinet === "__UNASSIGNED__"
+          ? !doc.cabinet.trim()
+          : doc.cabinet.trim() === selectedCabinet);
       const matchesFileType = selectedFileType === "All" || doc.fileType === selectedFileType;
       const matchesClearance =
         selectedClearance === "All" || doc.clearance === selectedClearance;
 
       const docDate = dayjs(doc.ingestedDate);
       const matchesFromDate =
-        !fromDate || docDate.isAfter(fromDate.startOf("day").subtract(1, "second"));
-      const matchesToDate = !toDate || docDate.isBefore(toDate.endOf("day").add(1, "second"));
+        !fromDate || (docDate.isValid() && !docDate.isBefore(fromDate.startOf("day")));
+      const matchesToDate =
+        !toDate || (docDate.isValid() && !docDate.isAfter(toDate.endOf("day")));
 
       return (
         matchesSearch &&
@@ -317,7 +339,7 @@ export function useDocumentsManager() {
         case "size-desc":
           return parseSizeInBytes(b.fileSize) - parseSizeInBytes(a.fileSize);
         case "type":
-          return a.fileType.localeCompare(b.fileType);
+          return (a.fileExtension || a.fileType).localeCompare(b.fileExtension || b.fileType);
         default:
           return new Date(b.ingestedDate).getTime() - new Date(a.ingestedDate).getTime();
       }
@@ -334,136 +356,59 @@ export function useDocumentsManager() {
     sortBy,
   ]);
 
-  const isSearchActive = searchQuery.trim().length > 0;
-
-  // Subfolders of the active folder
-  const currentSubfolders = useMemo(() => {
-    if (isSearchActive) {
-      const q = searchQuery.toLowerCase();
-      return visibleFolders.filter((f) => f.name.toLowerCase().includes(q));
-    }
-    return visibleFolders.filter((f) => f.parentId === currentFolderId);
-  }, [visibleFolders, currentFolderId, isSearchActive, searchQuery]);
-
-  const currentFiles = useMemo(() => {
-    if (
-      isSearchActive ||
-      selectedCategory !== "All" ||
-      selectedCabinet !== "All" ||
-      selectedFileType !== "All" ||
-      selectedClearance !== "All" ||
-      fromDate ||
-      toDate
-    ) {
-      return filteredDocuments;
-    }
-    return filteredDocuments.filter((d) => (d.folderId ?? null) === currentFolderId);
-  }, [
-    filteredDocuments,
-    currentFolderId,
-    isSearchActive,
-    selectedCategory,
-    selectedCabinet,
-    selectedFileType,
-    selectedClearance,
-    fromDate,
-    toDate,
-  ]);
-
-  // Item Count in a folder
-  const getFolderItemCount = useCallback(
-    (folderId: string) =>
-      visibleFolders.filter((f) => f.parentId === folderId).length +
-      visibleDocuments.filter((d) => d.folderId === folderId).length,
-    [visibleFolders, visibleDocuments]
+  const isFilterActive = useMemo(
+    () =>
+      Boolean(
+        searchQuery.trim().length > 0 ||
+          selectedCategory !== "All" ||
+          selectedCabinet !== "All" ||
+          selectedFileType !== "All" ||
+          selectedClearance !== "All" ||
+          fromDate ||
+          toDate
+      ),
+    [
+      searchQuery,
+      selectedCategory,
+      selectedCabinet,
+      selectedFileType,
+      selectedClearance,
+      fromDate,
+      toDate,
+    ]
   );
 
-  // ---------- Folder actions ----------
-  // Folders are frontend-only until a folders API exists; these only change local state.
+  const activeFilterCount = useMemo(() => {
+    let count = 0;
+    if (selectedCategory !== "All") count += 1;
+    if (selectedCabinet !== "All") count += 1;
+    if (selectedFileType !== "All") count += 1;
+    if (selectedClearance !== "All") count += 1;
+    if (fromDate || toDate) count += 1;
+    return count;
+  }, [selectedCategory, selectedCabinet, selectedFileType, selectedClearance, fromDate, toDate]);
 
-  const handleCreateFolder = useCallback(
-    (name: string, color: string) => {
-      const newFolder: ArchiveFolder = {
-        id: `folder-${Date.now()}`,
-        name,
-        parentId: currentFolderId,
-        color,
-        iconBg: alpha(color, 0.12),
-        createdAt: dayjs().format("YYYY-MM-DD"),
-      };
-      setFolders((prev) => [...prev, newFolder]);
-      notify(`Created folder "${name}"`);
-    },
-    [currentFolderId, notify]
-  );
+  const handleResetFilters = useCallback(() => {
+    setSearchQuery("");
+    setSelectedCategory("All");
+    setSelectedCabinet("All");
+    setSelectedFileType("All");
+    setSelectedClearance("All");
+    setFromDate(null);
+    setToDate(null);
+    syncLocationToUrl("All", "All", false);
+  }, [syncLocationToUrl]);
 
-  const handleRenameFolder = useCallback(
-    (folder: ArchiveFolder, newName: string) => {
-      setFolders((prev) => prev.map((f) => (f.id === folder.id ? { ...f, name: newName } : f)));
-      notify(`Renamed folder to "${newName}"`);
-    },
-    [notify]
-  );
-
-  // True when `folderId` is `ancestorId` itself or somewhere below it
-  const isInsideFolder = useCallback(
-    (folderId: string | null, ancestorId: string) => {
-      const visited = new Set<string>();
-      let id = folderId;
-      while (id && !visited.has(id)) {
-        if (id === ancestorId) return true;
-        visited.add(id);
-        id = folderById.get(id)?.parentId ?? null;
-      }
-      return false;
-    },
-    [folderById]
-  );
-
-  // Only the folder is flagged; its subfolders and documents are hidden by `isFolderHidden`.
-  const handleDeleteFolder = useCallback(
-    (folder: ArchiveFolder) => {
-      setFolders((prev) =>
-        prev.map((f) =>
-          f.id === folder.id
-            ? { ...f, isDeleted: true, deletedAt: dayjs().format("YYYY-MM-DD") }
-            : f
-        )
-      );
-      if (isInsideFolder(currentFolderId, folder.id)) {
-        navigateToFolder(folder.parentId, false);
-      }
-      notify(`Moved folder "${folder.name}" to the Retention Vault`);
-    },
-    [currentFolderId, isInsideFolder, navigateToFolder, notify]
-  );
-
-  // Records deleted individually stay deleted: they keep their own server-side state.
-  const handleRestoreFolder = useCallback(
-    (folder: ArchiveFolder) => {
-      setFolders((prev) =>
-        prev.map((f) =>
-          f.id === folder.id ? { ...f, isDeleted: false, deletedAt: undefined } : f
-        )
-      );
-      notify(`Restored folder "${folder.name}" to the active archive`);
-    },
-    [notify]
-  );
-
-  // ---------- Document actions (persisted through the API) ----------
-  // The UI changes only after the server confirms, so the screen never shows a state the
-  // database doesn't have. Who deleted it and when is the server's job, not the client's.
-
-  const setDocumentDeleted = useCallback((id: ArchiveDocument["id"], isDeleted: boolean) => {
-    setDocuments((prev) => prev.map((d) => (d.id === id ? { ...d, isDeleted } : d)));
-  }, []);
+  // ---------- Server-Persisted Document Actions ----------
 
   const handleDeleteDocument = useCallback(
-    async (doc: ArchiveDocument): Promise<DocumentActionResult> => {
+    async (
+      doc: ArchiveDocument,
+      options?: { suppressErrorToast?: boolean }
+    ): Promise<DocumentActionResult> => {
       if (typeof doc.id !== "number") {
         const msg = "This record is still being archived. Try again once it finishes.";
-        notify(msg, "info");
+        if (!options?.suppressErrorToast) notify(msg, "info");
         return { ok: false, error: msg };
       }
       if (mutatingDocIds.has(doc.id)) return { ok: false };
@@ -471,23 +416,26 @@ export function useDocumentsManager() {
       setDocMutating(doc.id, true);
       try {
         await deleteDocument(doc.id);
-        setDocumentDeleted(doc.id, true);
-        setSelectedDoc((prev) => (prev?.id === doc.id ? null : prev));
+        setOptimisticDocs((prev) => prev.filter((d) => d.id !== doc.id));
+        setSelectedDocId((prev) => (prev === doc.id ? null : prev));
+        setSelectedDocOverride((prev) => (prev?.id === doc.id ? null : prev));
         notify(`Moved "${doc.title}" to the Retention Vault`);
-        void refreshDocuments();
+        await queryClient.invalidateQueries({ queryKey: queryKeys.documents.all });
         return { ok: true };
       } catch (err) {
         const msg = mapMutationError(err, "delete");
         if (err instanceof ApiError && err.status === 404) {
-          void refreshDocuments();
+          void queryClient.invalidateQueries({ queryKey: queryKeys.documents.all });
         }
-        notify(`Could not move "${doc.title}": ${msg}`, "error");
+        if (!options?.suppressErrorToast) {
+          notify(`Could not move "${doc.title}": ${msg}`, "error");
+        }
         return { ok: false, error: msg };
       } finally {
         setDocMutating(doc.id, false);
       }
     },
-    [mutatingDocIds, notify, refreshDocuments, setDocMutating, setDocumentDeleted]
+    [mutatingDocIds, notify, queryClient, setDocMutating]
   );
 
   const handleRestoreDocument = useCallback(
@@ -498,14 +446,15 @@ export function useDocumentsManager() {
       setDocMutating(doc.id, true);
       try {
         await restoreDocument(doc.id, doc.title);
-        setDocumentDeleted(doc.id, false);
+        setSelectedDocId((prev) => (prev === doc.id ? null : prev));
+        setSelectedDocOverride((prev) => (prev?.id === doc.id ? null : prev));
         notify(`Restored "${doc.title}" to the active archive`);
-        void refreshDocuments();
+        await queryClient.invalidateQueries({ queryKey: queryKeys.documents.all });
         return { ok: true };
       } catch (err) {
         const msg = mapMutationError(err, "restore");
         if (err instanceof ApiError && err.status === 404) {
-          void refreshDocuments();
+          void queryClient.invalidateQueries({ queryKey: queryKeys.documents.all });
         }
         notify(`Could not restore "${doc.title}": ${msg}`, "error");
         return { ok: false, error: msg };
@@ -513,85 +462,34 @@ export function useDocumentsManager() {
         setDocMutating(doc.id, false);
       }
     },
-    [mutatingDocIds, notify, refreshDocuments, setDocMutating, setDocumentDeleted]
+    [mutatingDocIds, notify, queryClient, setDocMutating]
   );
 
-  const handleMoveDocumentToFolder = useCallback(
-    (docId: ArchiveDocument["id"], targetFolderId: string | null) => {
-      const targetDoc = documents.find((d) => String(d.id) === String(docId));
-      if (!targetDoc || targetDoc.isDeleted) return;
-      if ((targetDoc.folderId ?? null) === targetFolderId) return;
-
-      const targetFolder = targetFolderId ? folderById.get(targetFolderId) : null;
-      if (targetFolderId && (!targetFolder || targetFolder.isDeleted)) return;
-
-      const nextFolderId = targetFolderId ?? undefined;
-      setDocuments((prev) =>
-        prev.map((d) => (d.id === targetDoc.id ? { ...d, folderId: nextFolderId } : d))
-      );
-      setSelectedDoc((prev) =>
-        prev && prev.id === targetDoc.id ? { ...prev, folderId: nextFolderId } : prev
-      );
-      notify(`Moved "${targetDoc.title}" to "${targetFolder ? targetFolder.name : "Home"}"`);
-    },
-    [documents, folderById, notify]
-  );
-
-  const handleResetFilters = useCallback(() => {
-    setSearchQuery("");
-    setSelectedCategory("All");
-    setSelectedCabinet("All");
-    setSelectedFileType("All");
-    setSelectedClearance("All");
-    setFromDate(null);
-    setToDate(null);
-  }, []);
-
-  const isFilterActive = useMemo(
-    () =>
-      Boolean(
-        isSearchActive ||
-          selectedCategory !== "All" ||
-          selectedCabinet !== "All" ||
-          selectedFileType !== "All" ||
-          selectedClearance !== "All" ||
-          fromDate ||
-          toDate
-      ),
-    [isSearchActive, selectedCategory, selectedCabinet, selectedFileType, selectedClearance, fromDate, toDate]
-  );
-
-  // Background Archiving Ingestion Callback
   const handleArchivingComplete = useCallback(
     (newDocs: ArchiveDocument[]) => {
-      const docsWithFolder = newDocs.map((d) => ({
-        ...d,
-        folderId: currentFolderId || undefined,
-      }));
-      setDocuments((prev) => [...docsWithFolder, ...prev]);
-      if (docsWithFolder.length > 0) {
-        setSelectedDoc(docsWithFolder[0]);
+      setOptimisticDocs((prev) => {
+        const incomingIds = new Set(newDocs.map((d) => String(d.id)));
+        return [...newDocs, ...prev.filter((d) => !incomingIds.has(String(d.id)))];
+      });
+      if (newDocs.length > 0) {
+        setSelectedDoc(newDocs[0]);
       }
-      // replace the optimistic entries with real data from the backend
-      void refreshDocuments();
+      void queryClient.invalidateQueries({ queryKey: queryKeys.documents.all });
     },
-    [currentFolderId, refreshDocuments]
+    [queryClient, setSelectedDoc]
   );
 
-  // Raw setters are deliberately not exported: every change goes through a handler,
-  // so document state can't drift from the server.
   return {
     documents,
     isLoadingDocuments,
     documentsError,
     vaultError,
+    activeViewError,
     mutatingDocIds,
     refreshDocuments,
-    folders,
     visibleDocuments,
-    visibleFolders,
-    currentFolderId,
-    currentFolder,
+    categories,
+    availableCabinets,
     breadcrumbTrail,
     selectedDoc,
     setSelectedDoc,
@@ -600,9 +498,9 @@ export function useDocumentsManager() {
     searchQuery,
     setSearchQuery,
     selectedCategory,
-    setSelectedCategory,
+    setSelectedCategory: handleSelectCategory,
     selectedCabinet,
-    setSelectedCabinet,
+    setSelectedCabinet: handleSelectCabinet,
     selectedFileType,
     setSelectedFileType,
     selectedClearance,
@@ -615,26 +513,17 @@ export function useDocumentsManager() {
     setToDate,
     isDeletedMode,
     setIsDeletedMode,
-    deletedDocCount,
-    deletedFolderCount,
     totalDeletedCount,
     clearanceCounts,
     filteredDocuments,
-    currentSubfolders,
-    currentFiles,
-    getFolderItemCount,
     isFilterActive,
+    activeFilterCount,
     notice,
     notify,
     dismissNotice,
-    navigateToFolder,
-    handleCreateFolder,
-    handleRenameFolder,
-    handleDeleteFolder,
-    handleRestoreFolder,
+    navigateToRoot,
     handleRestoreDocument,
     handleDeleteDocument,
-    handleMoveDocumentToFolder,
     handleResetFilters,
     handleArchivingComplete,
   };

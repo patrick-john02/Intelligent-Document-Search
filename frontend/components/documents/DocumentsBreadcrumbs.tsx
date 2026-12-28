@@ -1,49 +1,38 @@
 "use client";
 
-import React, { useState } from "react";
+import React from "react";
 import Box from "@mui/material/Box";
 import Breadcrumbs from "@mui/material/Breadcrumbs";
 import Typography from "@mui/material/Typography";
 import Button from "@mui/material/Button";
-import { alpha } from "@mui/material/styles";
 import NavigateNextRoundedIcon from "@mui/icons-material/NavigateNextRounded";
 import HomeRoundedIcon from "@mui/icons-material/HomeRounded";
 import ArrowBackRoundedIcon from "@mui/icons-material/ArrowBackRounded";
 
-import { DOCUMENT_DRAG_MIME } from "./documentsUtils";
+import type { DocumentBreadcrumbItem } from "./useDocumentsManager";
 
 interface DocumentsBreadcrumbsProps {
-  breadcrumbTrail: { id: string | null; name: string }[];
-  currentFolderId: string | null;
-  onNavigate: (folderId: string | null) => void;
-  onBack: () => void;
-  folderCount: number;
+  breadcrumbTrail: DocumentBreadcrumbItem[];
+  onNavigateRoot: () => void;
   fileCount: number;
-  isDeletedMode?: boolean;
-  onMoveDocumentToFolder?: (docId: string, targetFolderId: string | null) => void;
+  totalCount: number;
 }
 
 export default function DocumentsBreadcrumbs({
   breadcrumbTrail,
-  currentFolderId,
-  onNavigate,
-  onBack,
-  folderCount,
+  onNavigateRoot,
   fileCount,
-  isDeletedMode = false,
-  onMoveDocumentToFolder,
+  totalCount,
 }: DocumentsBreadcrumbsProps) {
-  const [dragOverCrumbKey, setDragOverCrumbKey] = useState<string | null>(null);
-
-  const canDrop = Boolean(onMoveDocumentToFolder && !isDeletedMode);
+  const hasScope = breadcrumbTrail.length > 1;
 
   return (
-    <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, flexWrap: "wrap" }}>
-      {currentFolderId && (
+    <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap", minWidth: 0 }}>
+      {hasScope && (
         <Button
           size="small"
           variant="outlined"
-          onClick={onBack}
+          onClick={onNavigateRoot}
           startIcon={<ArrowBackRoundedIcon sx={{ fontSize: 16 }} />}
           sx={{
             borderRadius: 1.5,
@@ -53,78 +42,77 @@ export default function DocumentsBreadcrumbs({
             px: 1.25,
           }}
         >
-          Back
+          All
         </Button>
       )}
 
       <Breadcrumbs
         separator={<NavigateNextRoundedIcon sx={{ fontSize: 16, color: "text.secondary" }} />}
-        aria-label="archive-breadcrumb"
+        aria-label="Archive navigation breadcrumb"
         sx={{
-          "& .MuiBreadcrumbs-li": { display: "flex", alignItems: "center" },
+          "& .MuiBreadcrumbs-li": { display: "flex", alignItems: "center", minWidth: 0 },
         }}
       >
         {breadcrumbTrail.map((crumb, idx) => {
           const isLast = idx === breadcrumbTrail.length - 1;
-          const crumbKey = crumb.id ?? "root";
-          const isDropActive = dragOverCrumbKey === crumbKey;
+
+          if (isLast) {
+            return (
+              <Typography
+                key={crumb.id}
+                variant="subtitle2"
+                noWrap
+                aria-current="page"
+                sx={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 0.5,
+                  fontWeight: 700,
+                  fontSize: "0.92rem",
+                  color: "text.primary",
+                  maxWidth: { xs: 170, sm: 280 },
+                }}
+              >
+                {idx === 0 && <HomeRoundedIcon sx={{ fontSize: 17, color: "inherit", flexShrink: 0 }} />}
+                <Box component="span" sx={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {crumb.label}
+                </Box>
+              </Typography>
+            );
+          }
 
           return (
             <Box
-              key={crumbKey}
+              key={crumb.id}
               component="button"
               type="button"
-              onClick={() => onNavigate(crumb.id)}
-              onDragOver={(e) => {
-                if (!canDrop || !e.dataTransfer.types.includes(DOCUMENT_DRAG_MIME)) return;
-                e.preventDefault();
-                e.dataTransfer.dropEffect = "move";
-                if (dragOverCrumbKey !== crumbKey) setDragOverCrumbKey(crumbKey);
-              }}
-              onDragLeave={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-                  setDragOverCrumbKey((prev) => (prev === crumbKey ? null : prev));
-                }
-              }}
-              onDrop={(e) => {
-                if (!canDrop || !e.dataTransfer.types.includes(DOCUMENT_DRAG_MIME)) return;
-                e.preventDefault();
-                e.stopPropagation();
-                setDragOverCrumbKey(null);
-                const docId = e.dataTransfer.getData(DOCUMENT_DRAG_MIME);
-                if (docId) onMoveDocumentToFolder?.(docId, crumb.id);
-              }}
+              onClick={onNavigateRoot}
               sx={{
                 all: "unset",
                 cursor: "pointer",
                 display: "flex",
                 alignItems: "center",
                 gap: 0.5,
-                px: isDropActive ? 0.75 : 0.25,
+                px: 0.5,
                 py: 0.25,
                 borderRadius: 1,
-                fontWeight: isLast ? 700 : 500,
-                fontSize: isLast ? "0.95rem" : "0.88rem",
-                color: isDropActive ? "primary.main" : isLast ? "text.primary" : "text.secondary",
-                bgcolor: isDropActive
-                  ? (theme) => alpha(theme.palette.primary.main, 0.12)
-                  : "transparent",
-                outline: isDropActive ? "1.5px dashed" : "none",
-                outlineColor: "primary.main",
+                fontWeight: 500,
+                fontSize: "0.86rem",
+                color: "text.secondary",
                 "&:hover": { color: "primary.main", textDecoration: "underline" },
-                "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main" },
+                "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: 1 },
               }}
             >
-              {idx === 0 && <HomeRoundedIcon sx={{ fontSize: 18, color: "inherit" }} />}
-              {crumb.name}
+              {idx === 0 && <HomeRoundedIcon sx={{ fontSize: 17, color: "inherit" }} />}
+              {crumb.label}
             </Box>
           );
         })}
       </Breadcrumbs>
 
-      <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 600 }}>
-        • {folderCount} {folderCount === 1 ? "folder" : "folders"},{" "}
-        {fileCount} {fileCount === 1 ? "file" : "files"}
+      <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 600, whiteSpace: "nowrap" }}>
+        • {fileCount === totalCount ? `${fileCount}` : `${fileCount} of ${totalCount}`}{" "}
+        {totalCount === 1 ? "record" : "records"}
       </Typography>
     </Box>
   );

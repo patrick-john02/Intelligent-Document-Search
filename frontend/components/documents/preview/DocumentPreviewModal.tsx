@@ -13,7 +13,6 @@ import Snackbar from "@mui/material/Snackbar";
 import Alert from "@mui/material/Alert";
 import Slide from "@mui/material/Slide";
 import { TransitionProps } from "@mui/material/transitions";
-import { alpha } from "@mui/material/styles";
 
 // Icons
 import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
@@ -26,14 +25,17 @@ import NavigateNextRoundedIcon from "@mui/icons-material/NavigateNextRounded";
 import DownloadRoundedIcon from "@mui/icons-material/DownloadRounded";
 import PrintRoundedIcon from "@mui/icons-material/PrintRounded";
 import AutoAwesomeRoundedIcon from "@mui/icons-material/AutoAwesomeRounded";
-import PictureAsPdfRoundedIcon from "@mui/icons-material/PictureAsPdfRounded";
-import TableChartRoundedIcon from "@mui/icons-material/TableChartRounded";
-import ArticleRoundedIcon from "@mui/icons-material/ArticleRounded";
 import VisibilityRoundedIcon from "@mui/icons-material/VisibilityRounded";
 import VisibilityOffRoundedIcon from "@mui/icons-material/VisibilityOffRounded";
 
 import { ArchiveDocument } from "../types";
-import { canPreviewInline, formatOrderNo, isInlineImageExtension } from "../documentsUtils";
+import {
+  canPreviewInline,
+  formatOrderNo,
+  getClearanceChipColor,
+  getFileTypeBadge,
+  isInlineImageExtension,
+} from "../documentsUtils";
 import DocumentPdfRenderer from "./DocumentPdfRenderer";
 import DocumentSpreadsheetRenderer from "./DocumentSpreadsheetRenderer";
 import DocumentWordRenderer from "./DocumentWordRenderer";
@@ -120,15 +122,7 @@ export default function DocumentPreviewModal({
     }
   };
 
-  const getFormatIcon = () => {
-    if (document.fileType === "xlsx") {
-      return <TableChartRoundedIcon sx={{ fontSize: 20, color: "#10B981" }} />;
-    }
-    if (document.fileType === "docx") {
-      return <ArticleRoundedIcon sx={{ fontSize: 20, color: "#3B82F6" }} />;
-    }
-    return <PictureAsPdfRoundedIcon sx={{ fontSize: 20, color: "#EF4444" }} />;
-  };
+  const getFormatIcon = () => getFileTypeBadge(document.fileType, document.fileExtension).icon;
 
   return (
     <Dialog
@@ -227,28 +221,11 @@ export default function DocumentPreviewModal({
           <Chip
             label={document.clearance}
             size="small"
+            color={getClearanceChipColor(document.clearance)}
             sx={{
               height: 22,
               fontSize: "0.68rem",
               fontWeight: 700,
-              bgcolor:
-                document.clearance === "Public"
-                  ? alpha("#10B981", 0.2)
-                  : document.clearance === "Internal"
-                  ? alpha("#3B82F6", 0.2)
-                  : document.clearance === "Restricted"
-                  ? alpha("#F59E0B", 0.2)
-                  : alpha("#EF4444", 0.2),
-              color:
-                document.clearance === "Public"
-                  ? "#34D399"
-                  : document.clearance === "Internal"
-                  ? "#60A5FA"
-                  : document.clearance === "Restricted"
-                  ? "#FBBF24"
-                  : "#F87171",
-              border: "1px solid",
-              borderColor: "rgba(255, 255, 255, 0.1)",
               display: { xs: "none", md: "inline-flex" },
             }}
           />
@@ -256,12 +233,13 @@ export default function DocumentPreviewModal({
 
         {/* Center: Page Controls & Zoom Controls (shown only when applicable to the active format) */}
         {(showMockPageControls || showZoomControls) && (
-        <Stack direction="row" spacing={1} sx={{ alignItems: "center", display: { xs: "none", sm: "flex" } }}>
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
           {showMockPageControls && (
           <Stack
             direction="row"
             spacing={0.5}
             sx={{
+              display: { xs: "none", sm: "flex" },
               alignItems: "center",
               bgcolor: "rgba(0, 0, 0, 0.25)",
               px: 1,
@@ -272,6 +250,7 @@ export default function DocumentPreviewModal({
           >
             <IconButton
               size="small"
+              aria-label="Previous page"
               onClick={handlePrevPage}
               disabled={currentPage <= 1}
               sx={{ color: "#94A3B8", p: 0.25, "&:disabled": { color: "#475569" } }}
@@ -285,6 +264,7 @@ export default function DocumentPreviewModal({
 
             <IconButton
               size="small"
+              aria-label="Next page"
               onClick={handleNextPage}
               disabled={currentPage >= totalPages}
               sx={{ color: "#94A3B8", p: 0.25, "&:disabled": { color: "#475569" } }}
@@ -301,7 +281,7 @@ export default function DocumentPreviewModal({
             sx={{
               alignItems: "center",
               bgcolor: "rgba(0, 0, 0, 0.25)",
-              px: 1,
+              px: 0.75,
               py: 0.25,
               borderRadius: 1.5,
               border: "1px solid rgba(255, 255, 255, 0.08)",
@@ -309,40 +289,47 @@ export default function DocumentPreviewModal({
           >
             <IconButton
               size="small"
+              aria-label="Zoom out"
               onClick={handleZoomOut}
               disabled={zoomLevel <= 50}
-              sx={{ color: "#94A3B8", p: 0.25, "&:disabled": { color: "#475569" } }}
+              sx={{ color: "#94A3B8", p: 0.35, "&:disabled": { color: "#475569" } }}
             >
               <ZoomOutRoundedIcon fontSize="small" />
             </IconButton>
 
-            <Typography
-              variant="caption"
+            <Button
+              size="small"
               onClick={handleResetZoom}
+              aria-label={`Reset zoom from ${zoomLevel}% to 100%`}
               sx={{
-                fontSize: "0.76rem",
+                fontSize: "0.74rem",
                 fontWeight: 700,
-                width: 44,
-                textAlign: "center",
-                cursor: "pointer",
+                minWidth: 44,
+                px: 0.5,
+                py: 0.15,
                 color: "#E2E8F0",
-                "&:hover": { color: "#38BDF8" },
               }}
             >
               {zoomLevel}%
-            </Typography>
+            </Button>
 
             <IconButton
               size="small"
+              aria-label="Zoom in"
               onClick={handleZoomIn}
               disabled={zoomLevel >= 175}
-              sx={{ color: "#94A3B8", p: 0.25, "&:disabled": { color: "#475569" } }}
+              sx={{ color: "#94A3B8", p: 0.35, "&:disabled": { color: "#475569" } }}
             >
               <ZoomInRoundedIcon fontSize="small" />
             </IconButton>
 
             <Tooltip title="Fit to 100%">
-              <IconButton size="small" onClick={handleResetZoom} sx={{ color: "#94A3B8", p: 0.25 }}>
+              <IconButton
+                size="small"
+                aria-label="Reset zoom to 100%"
+                onClick={handleResetZoom}
+                sx={{ display: { xs: "none", sm: "inline-flex" }, color: "#94A3B8", p: 0.35 }}
+              >
                 <FitScreenRoundedIcon fontSize="small" />
               </IconButton>
             </Tooltip>

@@ -24,24 +24,25 @@ import ExpandMoreRoundedIcon from "@mui/icons-material/ExpandMoreRounded";
 import FolderOpenRoundedIcon from "@mui/icons-material/FolderOpenRounded";
 import FolderRoundedIcon from "@mui/icons-material/FolderRounded";
 import HomeRoundedIcon from "@mui/icons-material/HomeRounded";
+import ImageOutlinedIcon from "@mui/icons-material/ImageOutlined";
+import InsertDriveFileOutlinedIcon from "@mui/icons-material/InsertDriveFileOutlined";
 import Inventory2OutlinedIcon from "@mui/icons-material/Inventory2Outlined";
 import MenuOpenRoundedIcon from "@mui/icons-material/MenuOpenRounded";
 import PictureAsPdfRoundedIcon from "@mui/icons-material/PictureAsPdfRounded";
 import TableChartRoundedIcon from "@mui/icons-material/TableChartRounded";
 
-import { ArchiveDocument, ArchiveFolder, DocumentFileType } from "./types";
+import { ArchiveDocument, DocumentFileType } from "./types";
 
 interface FileExplorerSidebarProps {
   documents: ArchiveDocument[];
-  folders?: ArchiveFolder[];
-  currentFolderId?: string | null;
-  onSelectFolder?: (folderId: string | null) => void;
+  categories?: string[];
   selectedCategory: string;
   selectedCabinet: string;
   selectedFileType: string;
   onSelectCategory: (category: string) => void;
   onSelectCabinet: (cabinet: string) => void;
   onSelectFileType: (fileType: string) => void;
+  onSelectAll: () => void;
   isOpen: boolean;
   onToggleOpen: () => void;
 }
@@ -49,7 +50,7 @@ interface FileExplorerSidebarProps {
 const FORMAT_ITEMS: {
   type: DocumentFileType;
   label: string;
-  paletteKey: "error" | "success" | "info";
+  paletteKey: "error" | "success" | "info" | "secondary" | "primary";
   icon: React.ReactElement;
 }[] = [
   {
@@ -60,7 +61,7 @@ const FORMAT_ITEMS: {
   },
   {
     type: "xlsx",
-    label: "Excel (.xlsx)",
+    label: "Spreadsheet",
     paletteKey: "success",
     icon: <TableChartRoundedIcon sx={{ fontSize: 16, color: "success.main" }} />,
   },
@@ -70,18 +71,30 @@ const FORMAT_ITEMS: {
     paletteKey: "info",
     icon: <ArticleRoundedIcon sx={{ fontSize: 16, color: "info.main" }} />,
   },
+  {
+    type: "image",
+    label: "Images",
+    paletteKey: "secondary",
+    icon: <ImageOutlinedIcon sx={{ fontSize: 16, color: "secondary.main" }} />,
+  },
+  {
+    type: "other",
+    label: "Other Files",
+    paletteKey: "primary",
+    icon: <InsertDriveFileOutlinedIcon sx={{ fontSize: 16, color: "text.secondary" }} />,
+  },
 ];
 
 export default function FileExplorerSidebar({
   documents,
-  currentFolderId,
-  onSelectFolder,
+  categories = [],
   selectedCategory,
   selectedCabinet,
   selectedFileType,
   onSelectCategory,
   onSelectCabinet,
   onSelectFileType,
+  onSelectAll,
   isOpen,
   onToggleOpen,
 }: FileExplorerSidebarProps) {
@@ -95,9 +108,19 @@ export default function FileExplorerSidebar({
   const categoryTree = useMemo(() => {
     const map = new Map<string, { total: number; types: Record<DocumentFileType, number> }>();
 
+    // Seed real backend categories so empty categories remain discoverable
+    categories.forEach((catName) => {
+      if (catName && !map.has(catName)) {
+        map.set(catName, { total: 0, types: { pdf: 0, xlsx: 0, docx: 0, image: 0, other: 0 } });
+      }
+    });
+
     documents.forEach((doc) => {
       const cat = doc.category || "Uncategorized";
-      const entry = map.get(cat) ?? { total: 0, types: { pdf: 0, xlsx: 0, docx: 0 } };
+      const entry = map.get(cat) ?? {
+        total: 0,
+        types: { pdf: 0, xlsx: 0, docx: 0, image: 0, other: 0 },
+      };
       entry.total += 1;
       if (doc.fileType && entry.types[doc.fileType] !== undefined) {
         entry.types[doc.fileType] += 1;
@@ -106,22 +129,26 @@ export default function FileExplorerSidebar({
     });
 
     return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
-  }, [documents]);
+  }, [documents, categories]);
 
-  const cabinetEntries = useMemo(() => {
+  const { cabinetEntries, unassignedCount } = useMemo(() => {
     const counts = new Map<string, number>();
+    let unassigned = 0;
     documents.forEach((doc) => {
       const cab = doc.cabinet.trim();
       if (cab) counts.set(cab, (counts.get(cab) ?? 0) + 1);
+      else unassigned += 1;
     });
-    return Array.from(counts.entries()).sort(([a], [b]) => a.localeCompare(b));
+    return {
+      cabinetEntries: Array.from(counts.entries()).sort(([a], [b]) => a.localeCompare(b)),
+      unassignedCount: unassigned,
+    };
   }, [documents]);
 
   const isAllSelected =
     selectedCategory === "All" &&
     selectedCabinet === "All" &&
-    selectedFileType === "All" &&
-    !currentFolderId;
+    selectedFileType === "All";
 
   const closeIfMobile = () => {
     if (isCompactViewport && isOpen) onToggleOpen();
@@ -136,7 +163,7 @@ export default function FileExplorerSidebar({
   const content = (
     <Box
       component="aside"
-      aria-label="File directory navigation"
+      aria-label="Archive directory navigation"
       sx={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}
     >
       <Box
@@ -153,16 +180,16 @@ export default function FileExplorerSidebar({
         <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
           <FolderOpenRoundedIcon sx={{ fontSize: 19, color: "primary.main" }} />
           <Typography variant="subtitle2" sx={{ fontWeight: 700, fontSize: "0.86rem" }}>
-            File Directory
+            Archive Directory
           </Typography>
         </Box>
 
-        <Tooltip title="Close file directory">
+        <Tooltip title="Close archive directory">
           <IconButton
             size="small"
             onClick={onToggleOpen}
-            aria-label="Close file directory"
-            sx={{ p: 0.5, color: "text.secondary" }}
+            aria-label="Close archive directory"
+            sx={{ color: "text.secondary" }}
           >
             {isCompactViewport ? <CloseRoundedIcon fontSize="small" /> : <MenuOpenRoundedIcon fontSize="small" />}
           </IconButton>
@@ -174,10 +201,7 @@ export default function FileExplorerSidebar({
           <ListItemButton
             selected={isAllSelected}
             onClick={() => {
-              onSelectFolder?.(null);
-              onSelectCategory("All");
-              onSelectCabinet("All");
-              onSelectFileType("All");
+              onSelectAll();
               closeIfMobile();
             }}
             sx={{ borderRadius: 1, py: 0.7, mb: 0.5 }}
@@ -230,31 +254,34 @@ export default function FileExplorerSidebar({
                   const isCatExpanded = Boolean(expandedCategories[cat]);
                   const isCatSelected = selectedCategory === cat && selectedFileType === "All";
                   const isChildSelected = selectedCategory === cat && selectedFileType !== "All";
+                  const hasFormats = catData.total > 0;
 
                   return (
                     <Box key={cat} sx={{ mb: 0.25 }}>
                       <Box sx={{ display: "flex", alignItems: "center" }}>
-                        <IconButton
-                          size="small"
-                          aria-expanded={isCatExpanded}
-                          aria-label={`${isCatExpanded ? "Collapse" : "Expand"} ${cat}`}
-                          onClick={() => toggleCategoryExpand(cat)}
-                          sx={{ p: 0.25, color: "text.secondary", mr: 0.25 }}
-                        >
-                          {isCatExpanded ? (
-                            <ExpandMoreRoundedIcon sx={{ fontSize: 16 }} />
-                          ) : (
-                            <ChevronRightRoundedIcon sx={{ fontSize: 16 }} />
-                          )}
-                        </IconButton>
+                        {hasFormats ? (
+                          <IconButton
+                            size="small"
+                            aria-expanded={isCatExpanded}
+                            aria-label={`${isCatExpanded ? "Collapse" : "Expand"} ${cat}`}
+                            onClick={() => toggleCategoryExpand(cat)}
+                            sx={{ p: 0.35, color: "text.secondary", mr: 0.25 }}
+                          >
+                            {isCatExpanded ? (
+                              <ExpandMoreRoundedIcon sx={{ fontSize: 16 }} />
+                            ) : (
+                              <ChevronRightRoundedIcon sx={{ fontSize: 16 }} />
+                            )}
+                          </IconButton>
+                        ) : (
+                          <Box sx={{ width: 26, flexShrink: 0 }} />
+                        )}
 
                         <ListItemButton
                           selected={isCatSelected}
                           onClick={() => {
-                            onSelectFolder?.(null);
                             onSelectCategory(isCatSelected ? "All" : cat);
                             onSelectFileType("All");
-                            onSelectCabinet("All");
                             closeIfMobile();
                           }}
                           sx={{ borderRadius: 1, py: 0.5, px: 0.75, flex: 1, minWidth: 0 }}
@@ -299,7 +326,7 @@ export default function FileExplorerSidebar({
                         </ListItemButton>
                       </Box>
 
-                      <Collapse in={isCatExpanded} timeout="auto" unmountOnExit>
+                      <Collapse in={isCatExpanded && hasFormats} timeout="auto" unmountOnExit>
                         <Box
                           sx={{
                             pl: 2,
@@ -322,13 +349,11 @@ export default function FileExplorerSidebar({
                                 key={fmt.type}
                                 selected={isSubSelected}
                                 onClick={() => {
-                                  onSelectFolder?.(null);
                                   if (isSubSelected) {
                                     onSelectFileType("All");
                                   } else {
                                     onSelectCategory(cat);
                                     onSelectFileType(fmt.type);
-                                    onSelectCabinet("All");
                                   }
                                   closeIfMobile();
                                 }}
@@ -393,50 +418,87 @@ export default function FileExplorerSidebar({
 
           <Collapse in={cabinetsOpen} timeout="auto" unmountOnExit>
             <List component="div" dense disablePadding sx={{ pl: 1 }}>
-              {cabinetEntries.length === 0 ? (
+              {cabinetEntries.length === 0 && unassignedCount === 0 ? (
                 <Typography variant="caption" sx={{ color: "text.secondary", display: "block", px: 1.5, py: 1 }}>
                   No cabinets assigned
                 </Typography>
               ) : (
-                cabinetEntries.map(([cab, count]) => {
-                  const isSelected = selectedCabinet === cab;
-                  return (
+                <>
+                  {cabinetEntries.map(([cab, count]) => {
+                    const isSelected = selectedCabinet === cab;
+                    return (
+                      <ListItemButton
+                        key={cab}
+                        selected={isSelected}
+                        onClick={() => {
+                          onSelectCabinet(isSelected ? "All" : cab);
+                          onSelectFileType("All");
+                          closeIfMobile();
+                        }}
+                        sx={{ borderRadius: 1, py: 0.5, my: 0.25 }}
+                      >
+                        <ListItemIcon sx={{ minWidth: 26, color: isSelected ? "primary.main" : "text.secondary" }}>
+                          <Inventory2OutlinedIcon sx={{ fontSize: 16 }} />
+                        </ListItemIcon>
+                        <ListItemText
+                          primary={
+                            <Typography noWrap sx={{ fontSize: "0.8rem", fontWeight: isSelected ? 700 : 500 }}>
+                              {cab}
+                            </Typography>
+                          }
+                        />
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            fontSize: "0.7rem",
+                            color: isSelected ? "primary.main" : "text.secondary",
+                            fontWeight: isSelected ? 700 : 500,
+                            ml: 0.5,
+                          }}
+                        >
+                          {count}
+                        </Typography>
+                      </ListItemButton>
+                    );
+                  })}
+                  {unassignedCount > 0 && (
                     <ListItemButton
-                      key={cab}
-                      selected={isSelected}
+                      selected={selectedCabinet === "__UNASSIGNED__"}
                       onClick={() => {
-                        onSelectFolder?.(null);
-                        onSelectCabinet(isSelected ? "All" : cab);
-                        onSelectCategory("All");
+                        onSelectCabinet(selectedCabinet === "__UNASSIGNED__" ? "All" : "__UNASSIGNED__");
                         onSelectFileType("All");
                         closeIfMobile();
                       }}
                       sx={{ borderRadius: 1, py: 0.5, my: 0.25 }}
                     >
-                      <ListItemIcon sx={{ minWidth: 26, color: isSelected ? "primary.main" : "text.secondary" }}>
+                      <ListItemIcon
+                        sx={{
+                          minWidth: 26,
+                          color: selectedCabinet === "__UNASSIGNED__" ? "primary.main" : "text.secondary",
+                        }}
+                      >
                         <Inventory2OutlinedIcon sx={{ fontSize: 16 }} />
                       </ListItemIcon>
                       <ListItemText
                         primary={
-                          <Typography noWrap sx={{ fontSize: "0.8rem", fontWeight: isSelected ? 700 : 500 }}>
-                            {cab}
+                          <Typography
+                            noWrap
+                            sx={{
+                              fontSize: "0.8rem",
+                              fontWeight: selectedCabinet === "__UNASSIGNED__" ? 700 : 500,
+                              color: "text.secondary",
+                            }}
+                          >
+                            Unassigned
                           </Typography>
                         }
                       />
-                      <Typography
-                        variant="caption"
-                        sx={{
-                          fontSize: "0.7rem",
-                          color: isSelected ? "primary.main" : "text.secondary",
-                          fontWeight: isSelected ? 700 : 500,
-                          ml: 0.5,
-                        }}
-                      >
-                        {count}
+                      <Typography variant="caption" sx={{ fontSize: "0.7rem", color: "text.secondary", ml: 0.5 }}>
+                        {unassignedCount}
                       </Typography>
                     </ListItemButton>
-                  );
-                })
+                  )}
+                </>
               )}
             </List>
           </Collapse>

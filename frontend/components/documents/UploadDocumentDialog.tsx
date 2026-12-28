@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useRef, useEffect, useMemo } from "react";
+import React, { useState, useRef, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
 import Dialog from "@mui/material/Dialog";
 import DialogTitle from "@mui/material/DialogTitle";
 import DialogContent from "@mui/material/DialogContent";
@@ -20,8 +21,8 @@ import MenuItem from "@mui/material/MenuItem";
 import Alert from "@mui/material/Alert";
 import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
-import LinearProgress from "@mui/material/LinearProgress";
-import { alpha } from "@mui/material/styles";
+import useMediaQuery from "@mui/material/useMediaQuery";
+import { alpha, useTheme } from "@mui/material/styles";
 
 // MUI Icons
 import CloudUploadOutlinedIcon from "@mui/icons-material/CloudUploadOutlined";
@@ -31,8 +32,8 @@ import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
 import PictureAsPdfRoundedIcon from "@mui/icons-material/PictureAsPdfRounded";
 import TableChartRoundedIcon from "@mui/icons-material/TableChartRounded";
 import ArticleRoundedIcon from "@mui/icons-material/ArticleRounded";
+import ImageOutlinedIcon from "@mui/icons-material/ImageOutlined";
 import InsertDriveFileRoundedIcon from "@mui/icons-material/InsertDriveFileRounded";
-import FolderOutlinedIcon from "@mui/icons-material/FolderOutlined";
 import CheckCircleRoundedIcon from "@mui/icons-material/CheckCircleRounded";
 import WarningAmberRoundedIcon from "@mui/icons-material/WarningAmberRounded";
 import TuneRoundedIcon from "@mui/icons-material/TuneRounded";
@@ -46,14 +47,20 @@ import {
   StagedUploadItem,
 } from "./useArchivingTask";
 import {
-  listCategories,
+  ALLOWED_UPLOAD_EXTENSIONS,
   CLEARANCE_OPTIONS,
   ClearanceLevelValue,
-  DocumentCategory,
+  listCategories,
+  MAX_UPLOAD_BYTES,
+  UPLOAD_ACCEPT_ATTRIBUTE,
 } from "@/lib/documentsApi";
-import { ArchiveDocument, ArchiveFolder } from "./types";
+import { queryKeys, STALE_TIMES } from "@/lib/queryKeys";
+import { ArchiveDocument } from "./types";
 
 export const MAX_BULK_FILES = 25;
+
+const ALLOWED_EXT_SET = new Set<string>(ALLOWED_UPLOAD_EXTENSIONS);
+const IMAGE_EXT_SET = new Set(["png", "jpg", "jpeg", "webp", "tiff", "bmp"]);
 
 export interface StagedItem {
   id: string;
@@ -70,86 +77,132 @@ interface UploadDocumentDialogProps {
     files: (File | StagedUploadItem)[],
     config: ArchivingCabinetConfig
   ) => void;
-  currentFolder?: ArchiveFolder | null;
-  breadcrumbTrail?: { id: string | null; name: string }[];
   initialFiles?: File[];
   existingDocuments?: ArchiveDocument[];
+  existingCabinets?: string[];
+  defaultCategoryName?: string;
 }
 
-export default function UploadDocumentDialog({
+function validateIncomingFiles(files: File[]) {
+  const accepted: File[] = [];
+  const rejected: string[] = [];
+
+  files.forEach((f) => {
+    const ext = (f.name.split(".").pop() || "").toLowerCase();
+    if (!ALLOWED_EXT_SET.has(ext)) {
+      rejected.push(`${f.name} (unsupported .${ext || "unknown"} format)`);
+      return;
+    }
+    if (f.size > MAX_UPLOAD_BYTES) {
+      rejected.push(`${f.name} (${formatFileSize(f.size)} exceeds 50 MB limit)`);
+      return;
+    }
+    accepted.push(f);
+  });
+
+  return { accepted, rejected };
+}
+
+function buildInitialState(initialFiles: File[]) {
+  if (!initialFiles || initialFiles.length === 0) {
+    return { items: [] as StagedItem[], notice: null as string | null };
+  }
+  const { accepted, rejected } = validateIncomingFiles(initialFiles);
+  const today = new Date().toISOString().split("T")[0];
+  const items: StagedItem[] = accepted.slice(0, MAX_BULK_FILES).map((f, i) => ({
+    id: `init-${i}-${f.name}-${f.lastModified}`,
+    file: f,
+    title: titleFromFileName(f.name),
+    departmentOrder: "",
+    seriesDate: today,
+  }));
+  const notice =
+    rejected.length > 0
+      ? `Skipped ${rejected.length} file(s): ${rejected.join("; ")}`
+      : null;
+  return { items, notice };
+}
+
+export default function UploadDocumentDialog(props: UploadDocumentDialogProps) {
+  if (!props.open) return null;
+  const filesKey = (props.initialFiles ?? [])
+    .map((f) => `${f.name}:${f.size}:${f.lastModified}`)
+    .join("|");
+  return <UploadDocumentDialogInner key={filesKey} {...props} />;
+}
+
+function UploadDocumentDialogInner({
   open,
   onClose,
   onStartArchiving,
-  currentFolder,
-  breadcrumbTrail,
   initialFiles = [],
   existingDocuments = [],
+  existingCabinets = [],
+  defaultCategoryName,
 }: UploadDocumentDialogProps) {
-  // Mode: "autonomous" (Alon AI extracts metadata) vs "precision" (Manual metadata override)
-  const [ingestionMode, setIngestionMode] = useState<"autonomous" | "precision">("autonomous");
+  const theme = useTheme();
+  const isSmallScreen = useMediaQuery(theme.breakpoints.down("sm"));
 
-  const [stagedFiles, setStagedFiles] = useState<StagedItem[]>([]);
+  const initial = useMemo(() => buildInitialState(initialFiles), [initialFiles]);
+  const [ingestionMode, setIngestionMode] = useState<"autonomous" | "precision">("autonomous");
+  const [stagedFiles, setStagedFiles] = useState<StagedItem[]>(initial.items);
+  const [validationNotice, setValidationNotice] = useState<string | null>(initial.notice);
   const [isDragOver, setIsDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Metadata
-  const [categories, setCategories] = useState<DocumentCategory[]>([]);
-  const [categoriesError, setCategoriesError] = useState<string | null>(null);
-  const [isLoadingCategories, setIsLoadingCategories] = useState(false);
-  const [categoryId, setCategoryId] = useState<number | "">("");
+  const [selectedCategoryId, setSelectedCategoryId] = useState<number | "">("");
   const [clearanceLevel, setClearanceLevel] = useState<ClearanceLevelValue>("public");
   const [bulkSeriesDate, setBulkSeriesDate] = useState(() =>
     new Date().toISOString().split("T")[0]
   );
   const [bulkDepartmentOrder, setBulkDepartmentOrder] = useState("");
 
-  // Physical storage coordinates
   const [cabinet, setCabinet] = useState("Cabinet A");
   const [shelf, setShelf] = useState("Shelf 1");
   const [folder, setFolder] = useState("Folder 01");
 
-  // Load Categories on Open
-  useEffect(() => {
-    if (!open) return;
-    setIsLoadingCategories(true);
-    listCategories()
-      .then((data) => {
-        setCategoriesError(null);
-        setCategories(data);
-        setCategoryId((prev) => (prev === "" && data.length > 0 ? data[0].id : prev));
-      })
-      .catch((err) => setCategoriesError(err?.message || "Could not load categories"))
-      .finally(() => setIsLoadingCategories(false));
-  }, [open]);
+  const categoriesQuery = useQuery({
+    queryKey: queryKeys.categories.all,
+    queryFn: listCategories,
+    enabled: open,
+    staleTime: STALE_TIMES.categories,
+  });
 
-  // Sync initialFiles (e.g. from workspace drag-and-drop)
-  useEffect(() => {
-    if (!open) {
-      setStagedFiles([]);
-      return;
+  const categories = useMemo(() => categoriesQuery.data ?? [], [categoriesQuery.data]);
+  const categoriesError = categoriesQuery.error
+    ? categoriesQuery.error instanceof Error
+      ? categoriesQuery.error.message
+      : "Could not load categories"
+    : null;
+
+  // Derive default category without syncing via useEffect
+  const categoryId: number | "" = useMemo(() => {
+    if (selectedCategoryId !== "") return selectedCategoryId;
+    if (categories.length === 0) return "";
+    if (defaultCategoryName && defaultCategoryName !== "All") {
+      const match = categories.find((c) => c.name === defaultCategoryName);
+      if (match) return match.id;
     }
-    if (initialFiles && initialFiles.length > 0) {
-      const today = new Date().toISOString().split("T")[0];
-      const items: StagedItem[] = initialFiles.slice(0, MAX_BULK_FILES).map((f, i) => ({
-        id: `init-${Date.now()}-${i}-${f.name}`,
-        file: f,
-        title: titleFromFileName(f.name),
-        departmentOrder: "",
-        seriesDate: today,
-      }));
-      setStagedFiles(items);
-    }
-  }, [open, initialFiles]);
+    return categories[0].id;
+  }, [selectedCategoryId, categories, defaultCategoryName]);
 
   const handleFilesAdded = (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return;
-    const incoming = Array.from(files);
-    const today = bulkSeriesDate || new Date().toISOString().split("T")[0];
+    const { accepted, rejected } = validateIncomingFiles(Array.from(files));
 
+    if (rejected.length > 0) {
+      setValidationNotice(`Skipped ${rejected.length} file(s): ${rejected.join("; ")}`);
+    } else {
+      setValidationNotice(null);
+    }
+
+    if (accepted.length === 0) return;
+
+    const today = bulkSeriesDate || new Date().toISOString().split("T")[0];
     setStagedFiles((prev) => {
       const remainingSlots = MAX_BULK_FILES - prev.length;
       if (remainingSlots <= 0) return prev;
-      const validToAdd = incoming.slice(0, remainingSlots);
+      const validToAdd = accepted.slice(0, remainingSlots);
 
       const mapped: StagedItem[] = validToAdd.map((f, i) => ({
         id: `staged-${Date.now()}-${i}-${f.name}`,
@@ -182,7 +235,6 @@ export default function UploadDocumentDialog({
     );
   };
 
-  // Drag-and-drop inside the dialog zone
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragOver(true);
@@ -201,19 +253,16 @@ export default function UploadDocumentDialog({
     }
   };
 
-  // Validation
   const isCapacityFull = stagedFiles.length >= MAX_BULK_FILES;
   const totalBytes = stagedFiles.reduce((acc, f) => acc + f.file.size, 0);
 
   const canSubmit = useMemo(() => {
     if (stagedFiles.length === 0 || categoryId === "") return false;
     if (ingestionMode === "precision") {
-      // In precision mode, ensure each item or bulk order has an order number
       return stagedFiles.every(
         (f) => f.departmentOrder.trim() !== "" || bulkDepartmentOrder.trim() !== ""
       );
     }
-    // In autonomous mode, Alon extracts missing metadata
     return true;
   }, [stagedFiles, categoryId, ingestionMode, bulkDepartmentOrder]);
 
@@ -249,20 +298,22 @@ export default function UploadDocumentDialog({
   };
 
   const getFileIcon = (fileName: string) => {
-    const ext = fileName.split(".").pop()?.toLowerCase();
-    if (ext === "xlsx" || ext === "xls") {
-      return <TableChartRoundedIcon sx={{ fontSize: 20, color: "#10B981" }} />;
+    const ext = (fileName.split(".").pop() || "").toLowerCase();
+    if (ext === "xlsx" || ext === "xls" || ext === "csv") {
+      return <TableChartRoundedIcon sx={{ fontSize: 20, color: "success.main" }} />;
     }
     if (ext === "docx" || ext === "doc") {
-      return <ArticleRoundedIcon sx={{ fontSize: 20, color: "#3B82F6" }} />;
+      return <ArticleRoundedIcon sx={{ fontSize: 20, color: "info.main" }} />;
     }
     if (ext === "pdf") {
-      return <PictureAsPdfRoundedIcon sx={{ fontSize: 20, color: "#EF4444" }} />;
+      return <PictureAsPdfRoundedIcon sx={{ fontSize: 20, color: "error.main" }} />;
+    }
+    if (IMAGE_EXT_SET.has(ext)) {
+      return <ImageOutlinedIcon sx={{ fontSize: 20, color: "secondary.main" }} />;
     }
     return <InsertDriveFileRoundedIcon sx={{ fontSize: 20, color: "text.secondary" }} />;
   };
 
-  // Check duplicate filename against existing document catalog
   const checkDuplicate = (filename: string) => {
     const clean = filename.toLowerCase();
     return existingDocuments.some(
@@ -270,132 +321,120 @@ export default function UploadDocumentDialog({
     );
   };
 
-  const destinationPath = useMemo(() => {
-    if (breadcrumbTrail && breadcrumbTrail.length > 0) {
-      return breadcrumbTrail.map((b) => b.name).join(" / ");
-    }
-    return currentFolder ? currentFolder.name : "Archive Root";
-  }, [breadcrumbTrail, currentFolder]);
-
   return (
     <Dialog
       open={open}
       onClose={onClose}
       maxWidth="md"
       fullWidth
+      fullScreen={isSmallScreen}
+      aria-labelledby="upload-document-dialog-title"
       slotProps={{
         paper: {
           sx: {
-            borderRadius: 3,
+            borderRadius: isSmallScreen ? 0 : 2.5,
             overflow: "hidden",
             width: "100%",
-            maxHeight: "90vh",
+            maxHeight: isSmallScreen ? "100dvh" : "90vh",
             display: "flex",
             flexDirection: "column",
-            boxShadow: (theme) =>
-              theme.palette.mode === "dark"
-                ? "0 12px 40px rgba(0, 0, 0, 0.85)"
-                : "0 12px 40px rgba(15, 23, 42, 0.12)",
           },
         },
       }}
     >
-      {/* Top Accent Strip */}
-      <Box
-        sx={{
-          height: 3,
-          background: "linear-gradient(90deg, #06B6D4, #3B82F6, #10B981)",
-          flexShrink: 0,
-        }}
-      />
-
       {/* Header Bar */}
       <DialogTitle
+        id="upload-document-dialog-title"
         sx={{
-          py: 2,
-          px: 3,
+          py: 1.75,
+          px: { xs: 2, sm: 3 },
           display: "flex",
+          flexDirection: { xs: "column", sm: "row" },
           justifyContent: "space-between",
-          alignItems: "center",
+          alignItems: { xs: "stretch", sm: "center" },
+          gap: 1.25,
           borderBottom: "1px solid",
           borderColor: "divider",
-          bgcolor: (theme) =>
-            theme.palette.mode === "dark"
-              ? alpha(theme.palette.background.paper, 0.8)
-              : alpha("#06B6D4", 0.02),
+          bgcolor: "background.default",
           flexShrink: 0,
         }}
       >
-        <Stack spacing={0.5}>
-          <Stack direction="row" spacing={1.25} sx={{ alignItems: "center" }}>
-            <Typography variant="h6" sx={{ fontWeight: 800, fontSize: "1.15rem", lineHeight: 1.2 }}>
+        <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 1 }}>
+          <Stack spacing={0.25}>
+            <Typography variant="h6" sx={{ fontWeight: 800, fontSize: "1.05rem", lineHeight: 1.25 }}>
               Upload Records & Scans
             </Typography>
-            <Chip
-              icon={<FolderOutlinedIcon sx={{ fontSize: "14px !important" }} />}
-              label={destinationPath}
-              size="small"
-              variant="outlined"
-              sx={{
-                height: 24,
-                fontSize: "0.72rem",
-                fontWeight: 600,
-                borderColor: alpha("#06B6D4", 0.35),
-                bgcolor: alpha("#06B6D4", 0.05),
-              }}
-            />
+            <Typography variant="caption" sx={{ color: "text.secondary", fontSize: "0.75rem" }}>
+              Ingest official documents, ordinances, spreadsheets, and scanned files.
+            </Typography>
           </Stack>
-          <Typography variant="caption" sx={{ color: "text.secondary", fontSize: "0.76rem" }}>
-            Ingest official documents, scanned ordinances, executive orders, and vouchers.
-          </Typography>
-        </Stack>
 
-        <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
-          {/* Mode Switcher */}
+          {isSmallScreen && (
+            <IconButton
+              size="small"
+              aria-label="Close upload dialog"
+              onClick={onClose}
+              sx={{ color: "text.secondary" }}
+            >
+              <CloseRoundedIcon fontSize="small" />
+            </IconButton>
+          )}
+        </Box>
+
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center", justifyContent: "space-between" }}>
           <ToggleButtonGroup
             value={ingestionMode}
             exclusive
             onChange={(_, val) => val && setIngestionMode(val)}
             size="small"
+            aria-label="Indexing mode selection"
             sx={{
-              bgcolor: (theme) => alpha(theme.palette.divider, 0.1),
-              borderRadius: 2,
+              bgcolor: alpha(theme.palette.divider, 0.2),
+              borderRadius: 1.5,
               p: 0.25,
+              width: { xs: "100%", sm: "auto" },
               "& .MuiToggleButton-root": {
-                py: 0.4,
-                px: 1.2,
+                flex: { xs: 1, sm: "0 0 auto" },
+                py: 0.45,
+                px: 1.1,
                 fontSize: "0.72rem",
                 fontWeight: 700,
                 textTransform: "none",
-                borderRadius: 1.5,
+                borderRadius: 1.25,
                 border: "none",
                 "&.Mui-selected": {
                   bgcolor: "background.paper",
-                  boxShadow: "0 1px 4px rgba(0,0,0,0.08)",
                   color: "primary.main",
                 },
               },
             }}
           >
             <ToggleButton value="autonomous">
-              <Stack direction="row" spacing={0.6} sx={{ alignItems: "center" }}>
-                <SmartToyOutlinedIcon sx={{ fontSize: 14, color: "#06B6D4" }} />
-                <span>Autonomous (Alon AI)</span>
+              <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
+                <SmartToyOutlinedIcon sx={{ fontSize: 14, color: "info.main" }} />
+                <span>Autonomous (Alon)</span>
               </Stack>
             </ToggleButton>
             <ToggleButton value="precision">
-              <Stack direction="row" spacing={0.6} sx={{ alignItems: "center" }}>
+              <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
                 <TuneRoundedIcon sx={{ fontSize: 14 }} />
                 <span>Manual Indexing</span>
               </Stack>
             </ToggleButton>
           </ToggleButtonGroup>
 
-          <Tooltip title="Close">
-            <IconButton size="small" onClick={onClose} sx={{ color: "text.secondary" }}>
-              <CloseRoundedIcon fontSize="small" />
-            </IconButton>
-          </Tooltip>
+          {!isSmallScreen && (
+            <Tooltip title="Close">
+              <IconButton
+                size="small"
+                aria-label="Close upload dialog"
+                onClick={onClose}
+                sx={{ color: "text.secondary" }}
+              >
+                <CloseRoundedIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          )}
         </Stack>
       </DialogTitle>
 
@@ -411,48 +450,44 @@ export default function UploadDocumentDialog({
           overflow: "hidden",
         }}
       >
-        <DialogContent sx={{ p: 3, flex: 1, minHeight: 0, overflowY: "auto" }}>
-          <Stack spacing={2.5}>
-            {/* Alon Agent Telemetry Banner */}
+        <DialogContent sx={{ p: { xs: 2, sm: 3 }, flex: 1, minHeight: 0, overflowY: "auto" }}>
+          <Stack spacing={2.25}>
+            {/* Alon Agent Pipeline Summary */}
             <Paper
-              elevation={0}
+              variant="outlined"
               sx={{
                 p: 1.5,
-                px: 2,
-                borderRadius: 2,
-                border: "1px solid",
-                borderColor: alpha("#06B6D4", 0.25),
-                bgcolor: (theme) =>
-                  theme.palette.mode === "dark"
-                    ? alpha("#06B6D4", 0.08)
-                    : alpha("#06B6D4", 0.04),
+                borderRadius: 1.5,
+                borderColor: "divider",
+                bgcolor: alpha(theme.palette.info.main, 0.04),
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                gap: 2,
+                flexWrap: "wrap",
+                gap: 1.25,
               }}
             >
-              <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
+              <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", flex: 1, minWidth: 200 }}>
                 <Avatar
                   src="/alon.png"
                   alt="Agent Alon"
                   sx={{
-                    width: 34,
-                    height: 34,
-                    bgcolor: "#FFFFFF",
-                    border: "1.5px solid #06B6D4",
-                    boxShadow: "0 2px 6px rgba(6,182,212,0.25)",
+                    width: 32,
+                    height: 32,
+                    bgcolor: "background.paper",
+                    border: "1.5px solid",
+                    borderColor: "info.main",
                     "& img": { objectFit: "contain", p: 0.25 },
                   }}
                 />
                 <Box>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 800, fontSize: "0.82rem", lineHeight: 1.2 }}>
-                    Agent Alon • Archiving Ingestion Pipeline
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700, fontSize: "0.82rem", lineHeight: 1.2 }}>
+                    Agent Alon · Archiving Pipeline
                   </Typography>
-                  <Typography variant="caption" sx={{ color: "text.secondary", fontSize: "0.74rem" }}>
+                  <Typography variant="caption" sx={{ color: "text.secondary", fontSize: "0.73rem" }}>
                     {ingestionMode === "autonomous"
-                      ? "Autonomous mode: Drops are auto-parsed with high-resolution OCR, circular code extraction, and draft proposals."
-                      : "Precision mode: Explicitly define department orders and shelf coordinates per document."}
+                      ? "Uploads run OCR, classification, and draft archive proposals asynchronously."
+                      : "Precision mode: define explicit titles and order numbers per record before upload."}
                   </Typography>
                 </Box>
               </Stack>
@@ -461,46 +496,65 @@ export default function UploadDocumentDialog({
                 label={`${stagedFiles.length}/${MAX_BULK_FILES} records`}
                 size="small"
                 color={isCapacityFull ? "success" : "default"}
-                sx={{
-                  fontWeight: 700,
-                  fontSize: "0.72rem",
-                  fontFamily: "monospace",
-                  bgcolor: (theme) => alpha(theme.palette.text.primary, 0.05),
-                }}
+                variant="outlined"
+                sx={{ fontWeight: 700, fontSize: "0.72rem" }}
               />
             </Paper>
 
-            {/* Drop Zone */}
+            {validationNotice && (
+              <Alert
+                severity="warning"
+                onClose={() => setValidationNotice(null)}
+                sx={{ fontSize: "0.78rem" }}
+              >
+                {validationNotice}
+              </Alert>
+            )}
+
+            {/* Keyboard-Accessible Drop Zone */}
             <Paper
               variant="outlined"
+              role="button"
+              tabIndex={isCapacityFull ? -1 : 0}
+              aria-label="Upload files drop zone. Press Enter or Space to browse files."
+              aria-disabled={isCapacityFull || undefined}
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
               onClick={() => {
                 if (!isCapacityFull) fileInputRef.current?.click();
               }}
+              onKeyDown={(e) => {
+                if (isCapacityFull) return;
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  fileInputRef.current?.click();
+                }
+              }}
               sx={{
-                p: 3,
+                p: { xs: 2.25, sm: 3 },
                 textAlign: "center",
-                borderRadius: 2.5,
+                borderRadius: 2,
                 border: "2px dashed",
                 borderColor: isCapacityFull
                   ? "success.main"
                   : isDragOver
                   ? "primary.main"
-                  : stagedFiles.length > 0
-                  ? alpha("#06B6D4", 0.4)
                   : "divider",
                 bgcolor: isCapacityFull
-                  ? alpha("#10B981", 0.04)
+                  ? alpha(theme.palette.success.main, 0.05)
                   : isDragOver
-                  ? alpha("#06B6D4", 0.08)
-                  : (theme) => alpha(theme.palette.background.default, 0.5),
+                  ? alpha(theme.palette.primary.main, 0.06)
+                  : alpha(theme.palette.background.default, 0.6),
                 cursor: isCapacityFull ? "default" : "pointer",
-                transition: "all 0.2s ease-in-out",
+                transition: "border-color 0.15s ease, background-color 0.15s ease",
                 "&:hover": {
                   borderColor: isCapacityFull ? "success.main" : "primary.main",
-                  bgcolor: alpha("#06B6D4", 0.03),
+                },
+                "&:focus-visible": {
+                  outline: "2px solid",
+                  outlineColor: "primary.main",
+                  outlineOffset: 2,
                 },
               }}
             >
@@ -509,41 +563,41 @@ export default function UploadDocumentDialog({
                 type="file"
                 multiple
                 hidden
-                accept=".pdf,.doc,.docx,.tiff,.png,.jpg,.jpeg,.xlsx,.xls"
+                accept={UPLOAD_ACCEPT_ATTRIBUTE}
                 disabled={isCapacityFull}
-                onChange={(e) => handleFilesAdded(e.target.files)}
+                onChange={(e) => {
+                  handleFilesAdded(e.target.files);
+                  e.target.value = "";
+                }}
               />
 
               <Box
+                aria-hidden="true"
                 sx={{
-                  width: 44,
-                  height: 44,
+                  width: 42,
+                  height: 42,
                   borderRadius: "50%",
                   bgcolor: isCapacityFull
-                    ? alpha("#10B981", 0.12)
-                    : isDragOver
-                    ? alpha("#06B6D4", 0.16)
-                    : alpha("#06B6D4", 0.08),
+                    ? alpha(theme.palette.success.main, 0.12)
+                    : alpha(theme.palette.primary.main, 0.08),
                   color: isCapacityFull ? "success.main" : "primary.main",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
                   mx: "auto",
                   mb: 1,
-                  transform: isDragOver ? "scale(1.1)" : "scale(1)",
-                  transition: "all 0.2s ease",
                 }}
               >
                 {isCapacityFull ? (
-                  <CheckCircleRoundedIcon sx={{ fontSize: 26 }} />
+                  <CheckCircleRoundedIcon sx={{ fontSize: 24 }} />
                 ) : (
-                  <CloudUploadOutlinedIcon sx={{ fontSize: 26 }} />
+                  <CloudUploadOutlinedIcon sx={{ fontSize: 24 }} />
                 )}
               </Box>
 
-              <Typography variant="subtitle2" sx={{ fontWeight: 800, fontSize: "0.95rem" }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 700, fontSize: "0.9rem" }}>
                 {isCapacityFull ? (
-                  "Batch capacity reached (25 files)"
+                  `Batch capacity reached (${MAX_BULK_FILES} files)`
                 ) : isDragOver ? (
                   "Drop files here to stage for archiving"
                 ) : (
@@ -555,27 +609,20 @@ export default function UploadDocumentDialog({
                   </>
                 )}
               </Typography>
-              <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.5, fontSize: "0.76rem" }}>
-                Supports PDF, DOCX, XLSX, Scanned TIFF and JPEG vouchers (up to 100MB each)
+              <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.5, fontSize: "0.75rem" }}>
+                Supports PDF, Word, Excel, CSV, TXT, PPT, and scanned images (max 50 MB each)
               </Typography>
             </Paper>
 
             {/* Staged Records Section */}
             {stagedFiles.length > 0 && (
               <Box>
-                <Box
-                  sx={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    mb: 1,
-                  }}
-                >
+                <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 1 }}>
                   <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
                     <Typography
                       variant="caption"
                       sx={{
-                        fontWeight: 800,
+                        fontWeight: 700,
                         textTransform: "uppercase",
                         letterSpacing: "0.05em",
                         color: "text.secondary",
@@ -595,30 +642,13 @@ export default function UploadDocumentDialog({
                     size="small"
                     color="inherit"
                     onClick={() => setStagedFiles([])}
-                    sx={{
-                      textTransform: "none",
-                      fontSize: "0.74rem",
-                      fontWeight: 600,
-                      color: "text.secondary",
-                      p: 0,
-                      minWidth: "auto",
-                      "&:hover": { color: "error.main" },
-                    }}
+                    sx={{ fontSize: "0.74rem", fontWeight: 600, color: "text.secondary" }}
                   >
                     Clear all
                   </Button>
                 </Box>
 
-                {/* Staged Items Table / List */}
-                <Paper
-                  variant="outlined"
-                  sx={{
-                    maxHeight: 220,
-                    overflowY: "auto",
-                    borderRadius: 2,
-                    p: 0.5,
-                  }}
-                >
+                <Paper variant="outlined" sx={{ maxHeight: 240, overflowY: "auto", borderRadius: 1.5, p: 0.75 }}>
                   <Stack spacing={0.75}>
                     {stagedFiles.map((item) => {
                       const isDup = checkDuplicate(item.file.name);
@@ -628,125 +658,109 @@ export default function UploadDocumentDialog({
                           elevation={0}
                           sx={{
                             p: 1.25,
-                            px: 1.5,
                             borderRadius: 1.5,
                             border: "1px solid",
-                            borderColor: isDup ? "warning.light" : "divider",
-                            bgcolor: isDup
-                              ? alpha("#F59E0B", 0.04)
-                              : "background.paper",
+                            borderColor: isDup ? "warning.main" : "divider",
+                            bgcolor: isDup ? alpha(theme.palette.warning.main, 0.04) : "background.paper",
                             display: "flex",
-                            alignItems: "center",
-                            gap: 1.5,
-                            transition: "all 0.15s ease",
-                            "&:hover": {
-                              borderColor: "primary.main",
-                              boxShadow: "0 2px 8px rgba(6,182,212,0.08)",
-                            },
+                            flexDirection: { xs: "column", md: "row" },
+                            alignItems: { xs: "stretch", md: "center" },
+                            gap: 1.25,
                           }}
                         >
-                          {/* File Icon */}
-                          <Box sx={{ flexShrink: 0, display: "flex", alignItems: "center" }}>
-                            {getFileIcon(item.file.name)}
-                          </Box>
+                          <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, flex: 1, minWidth: 0 }}>
+                            <Box sx={{ flexShrink: 0, display: "flex", alignItems: "center" }}>
+                              {getFileIcon(item.file.name)}
+                            </Box>
 
-                          {/* File Name & Size */}
-                          <Box sx={{ minWidth: 160, flex: 1 }}>
-                            <Tooltip title={item.file.name}>
-                              <Typography
-                                variant="body2"
-                                noWrap
-                                sx={{ fontWeight: 700, fontSize: "0.8rem", lineHeight: 1.3 }}
+                            <Box sx={{ minWidth: 0, flex: 1 }}>
+                              <Tooltip title={item.file.name}>
+                                <Typography variant="body2" noWrap sx={{ fontWeight: 700, fontSize: "0.8rem" }}>
+                                  {item.file.name}
+                                </Typography>
+                              </Tooltip>
+                              <Stack direction="row" spacing={1} sx={{ alignItems: "center", mt: 0.25, flexWrap: "wrap" }}>
+                                <Typography variant="caption" sx={{ color: "text.secondary", fontSize: "0.7rem" }}>
+                                  {formatFileSize(item.file.size)}
+                                </Typography>
+                                {isDup && (
+                                  <Chip
+                                    size="small"
+                                    icon={<WarningAmberRoundedIcon sx={{ fontSize: 12 }} />}
+                                    label="Potential Duplicate"
+                                    color="warning"
+                                    variant="outlined"
+                                    sx={{ height: 18, fontSize: "0.62rem", fontWeight: 700 }}
+                                  />
+                                )}
+                              </Stack>
+                            </Box>
+
+                            <Tooltip title="Remove record">
+                              <IconButton
+                                size="small"
+                                aria-label={`Remove ${item.file.name}`}
+                                onClick={() => handleRemoveFile(item.id)}
+                                sx={{
+                                  color: "text.secondary",
+                                  display: { xs: "inline-flex", md: "none" },
+                                  "&:hover": { color: "error.main" },
+                                }}
                               >
-                                {item.file.name}
-                              </Typography>
+                                <DeleteOutlineRoundedIcon sx={{ fontSize: 17 }} />
+                              </IconButton>
                             </Tooltip>
-                            <Stack direction="row" spacing={1} sx={{ alignItems: "center", mt: 0.25 }}>
-                              <Typography
-                                variant="caption"
-                                sx={{ color: "text.secondary", fontSize: "0.7rem" }}
-                              >
-                                {formatFileSize(item.file.size)}
-                              </Typography>
-                              {isDup && (
-                                <Chip
-                                  size="small"
-                                  icon={<WarningAmberRoundedIcon sx={{ fontSize: "11px !important" }} />}
-                                  label="Potential Duplicate"
-                                  color="warning"
-                                  variant="outlined"
-                                  sx={{ height: 18, fontSize: "0.62rem", fontWeight: 700 }}
-                                />
-                              )}
-                            </Stack>
                           </Box>
 
-                          {/* Per-file inputs depending on mode */}
                           {ingestionMode === "precision" ? (
-                            <Stack direction="row" spacing={1} sx={{ flex: 1.4, minWidth: 0 }}>
+                            <Stack
+                              direction={{ xs: "column", sm: "row" }}
+                              spacing={1}
+                              sx={{ flex: { md: 1.3 }, minWidth: 0 }}
+                            >
                               <TextField
                                 size="small"
                                 placeholder="Document Title"
                                 value={item.title}
-                                onChange={(e) =>
-                                  handleUpdateItem(item.id, { title: e.target.value })
-                                }
-                                sx={{
-                                  flex: 1,
-                                  "& .MuiInputBase-input": {
-                                    fontSize: "0.76rem",
-                                    py: 0.6,
-                                    px: 1,
-                                  },
-                                }}
+                                onChange={(e) => handleUpdateItem(item.id, { title: e.target.value })}
+                                slotProps={{ htmlInput: { "aria-label": `Title for ${item.file.name}` } }}
+                                sx={{ flex: 1 }}
                               />
                               <TextField
                                 size="small"
-                                placeholder="Order No (e.g. PAO-2024)"
+                                placeholder="Order No. (required)"
                                 value={item.departmentOrder}
                                 onChange={(e) =>
                                   handleUpdateItem(item.id, { departmentOrder: e.target.value })
                                 }
-                                sx={{
-                                  width: 140,
-                                  "& .MuiInputBase-input": {
-                                    fontSize: "0.76rem",
-                                    py: 0.6,
-                                    px: 1,
-                                  },
-                                }}
+                                slotProps={{ htmlInput: { "aria-label": `Order number for ${item.file.name}` } }}
+                                sx={{ width: { xs: "100%", sm: 155 } }}
                               />
                             </Stack>
                           ) : (
-                            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-                              <Chip
-                                size="small"
-                                icon={<AutoAwesomeOutlinedIcon sx={{ fontSize: "11px !important", color: "#06B6D4" }} />}
-                                label="Alon Auto-Extract"
-                                sx={{
-                                  height: 22,
-                                  fontSize: "0.68rem",
-                                  fontWeight: 700,
-                                  bgcolor: alpha("#06B6D4", 0.08),
-                                  color: "#0284C7",
-                                }}
-                              />
-                            </Stack>
+                            <Chip
+                              size="small"
+                              icon={<AutoAwesomeOutlinedIcon sx={{ fontSize: 13 }} />}
+                              label="Alon Auto-Extract"
+                              color="info"
+                              variant="outlined"
+                              sx={{ height: 22, fontSize: "0.68rem", fontWeight: 700, alignSelf: { xs: "flex-start", md: "center" } }}
+                            />
                           )}
 
-                          {/* Remove Button */}
                           <Tooltip title="Remove record">
                             <IconButton
                               size="small"
+                              aria-label={`Remove ${item.file.name}`}
                               onClick={() => handleRemoveFile(item.id)}
                               sx={{
                                 color: "text.secondary",
                                 flexShrink: 0,
-                                p: 0.5,
+                                display: { xs: "none", md: "inline-flex" },
                                 "&:hover": { color: "error.main" },
                               }}
                             >
-                              <DeleteOutlineRoundedIcon sx={{ fontSize: 16 }} />
+                              <DeleteOutlineRoundedIcon sx={{ fontSize: 17 }} />
                             </IconButton>
                           </Tooltip>
                         </Paper>
@@ -759,7 +773,7 @@ export default function UploadDocumentDialog({
 
             <Divider />
 
-            {/* Metadata & Storage Settings (2 Columns) */}
+            {/* Metadata & Storage Settings */}
             <Box
               sx={{
                 display: "grid",
@@ -767,12 +781,11 @@ export default function UploadDocumentDialog({
                 gap: 2.5,
               }}
             >
-              {/* Left Column: Classification & Security */}
               <Box>
                 <Typography
                   variant="caption"
                   sx={{
-                    fontWeight: 800,
+                    fontWeight: 700,
                     textTransform: "uppercase",
                     letterSpacing: "0.05em",
                     color: "text.secondary",
@@ -803,8 +816,8 @@ export default function UploadDocumentDialog({
                       size="small"
                       label="Document Category"
                       value={categoryId}
-                      onChange={(e) => setCategoryId(Number(e.target.value))}
-                      disabled={isLoadingCategories || categories.length === 0}
+                      onChange={(e) => setSelectedCategoryId(Number(e.target.value))}
+                      disabled={categoriesQuery.isPending || categories.length === 0}
                     >
                       {categories.map((c) => (
                         <MenuItem key={c.id} value={c.id}>
@@ -850,7 +863,7 @@ export default function UploadDocumentDialog({
                       label={
                         ingestionMode === "autonomous"
                           ? "Default Order No (Optional)"
-                          : "Batch Department / Order No"
+                          : "Batch Order No"
                       }
                       placeholder={
                         ingestionMode === "autonomous"
@@ -867,12 +880,7 @@ export default function UploadDocumentDialog({
                       size="small"
                       variant="text"
                       onClick={handleApplyBulkOrderNo}
-                      sx={{
-                        fontSize: "0.72rem",
-                        textTransform: "none",
-                        alignSelf: "flex-start",
-                        p: 0,
-                      }}
+                      sx={{ fontSize: "0.72rem", alignSelf: "flex-start", p: 0 }}
                     >
                       Apply &quot;{bulkDepartmentOrder}&quot; to all staged records
                     </Button>
@@ -880,7 +888,6 @@ export default function UploadDocumentDialog({
                 </Stack>
               </Box>
 
-              {/* Right Column: Physical Coordinates */}
               <Box>
                 <CabinetSelectDropdown
                   cabinet={cabinet}
@@ -889,6 +896,7 @@ export default function UploadDocumentDialog({
                   onShelfChange={setShelf}
                   folder={folder}
                   onFolderChange={setFolder}
+                  existingCabinets={existingCabinets}
                 />
               </Box>
             </Box>
@@ -898,35 +906,29 @@ export default function UploadDocumentDialog({
         {/* Dialog Actions */}
         <DialogActions
           sx={{
-            py: 1.75,
-            px: 3,
+            py: 1.5,
+            px: { xs: 2, sm: 3 },
             borderTop: "1px solid",
             borderColor: "divider",
-            bgcolor: (theme) =>
-              theme.palette.mode === "dark"
-                ? alpha(theme.palette.background.paper, 0.8)
-                : alpha(theme.palette.background.default, 0.5),
+            bgcolor: "background.default",
             display: "flex",
+            flexDirection: { xs: "column", sm: "row" },
             justifyContent: "space-between",
-            alignItems: "center",
+            alignItems: { xs: "stretch", sm: "center" },
+            gap: 1.25,
             flexShrink: 0,
           }}
         >
           <Typography
             variant="caption"
-            sx={{ color: "text.secondary", fontSize: "0.75rem", display: "flex", alignItems: "center", gap: 0.5 }}
+            sx={{ color: "text.secondary", fontSize: "0.74rem", display: "flex", alignItems: "center", gap: 0.5 }}
           >
-            <AutoAwesomeOutlinedIcon sx={{ fontSize: 14, color: "#06B6D4" }} />
-            Ingestion runs non-blocking in the background.
+            <AutoAwesomeOutlinedIcon sx={{ fontSize: 14, color: "info.main" }} />
+            Ingestion runs asynchronously in the background.
           </Typography>
 
-          <Stack direction="row" spacing={1.5}>
-            <Button
-              onClick={onClose}
-              color="inherit"
-              size="small"
-              sx={{ textTransform: "none", fontWeight: 600, fontSize: "0.82rem" }}
-            >
+          <Stack direction="row" spacing={1} sx={{ justifyContent: "flex-end" }}>
+            <Button onClick={onClose} color="inherit" size="small">
               Cancel
             </Button>
 
@@ -937,14 +939,7 @@ export default function UploadDocumentDialog({
               size="small"
               disabled={!canSubmit}
               startIcon={<CloudUploadOutlinedIcon />}
-              sx={{
-                textTransform: "none",
-                fontWeight: 700,
-                fontSize: "0.82rem",
-                px: 2.5,
-                borderRadius: 1.75,
-                boxShadow: "0 2px 8px rgba(6, 182, 212, 0.25)",
-              }}
+              sx={{ px: 2 }}
             >
               {stagedFiles.length > 0
                 ? `Ingest & Archive (${stagedFiles.length})`

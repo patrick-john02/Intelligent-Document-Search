@@ -3,9 +3,11 @@
 import React from "react";
 import Link from "next/link";
 import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
 import Chip from "@mui/material/Chip";
 import CircularProgress from "@mui/material/CircularProgress";
 import IconButton from "@mui/material/IconButton";
+import ReplayRoundedIcon from "@mui/icons-material/ReplayRounded";
 import ListItem from "@mui/material/ListItem";
 import Stack from "@mui/material/Stack";
 import Tooltip from "@mui/material/Tooltip";
@@ -26,6 +28,7 @@ import { QueuedFile } from "./useArchivingTask";
 export interface UploadActivityItemRowProps {
   item: QueuedFile;
   onNavigateReview?: () => void;
+  onRetry?: (fileId: string) => void;
 }
 
 type StatusChipConfig = {
@@ -97,6 +100,7 @@ function getAiStatusConfig(item: QueuedFile): StatusChipConfig | null {
 export default function UploadActivityItemRow({
   item,
   onNavigateReview,
+  onRetry,
 }: UploadActivityItemRowProps) {
   const uploadStatus = getUploadStatusConfig(item);
   const aiStatus = getAiStatusConfig(item);
@@ -167,6 +171,19 @@ export default function UploadActivityItemRow({
               </Typography>
             </Box>
           </Stack>
+
+          {item.status === "failed" && onRetry && (
+            <Button
+              size="small"
+              variant="outlined"
+              color="error"
+              onClick={() => onRetry(item.id)}
+              startIcon={<ReplayRoundedIcon sx={{ fontSize: 14 }} />}
+              sx={{ py: 0.25, px: 1, fontSize: "0.7rem", flexShrink: 0 }}
+            >
+              Retry
+            </Button>
+          )}
 
           {proposalId !== undefined && (
             <Tooltip title="Open in Archive Review">

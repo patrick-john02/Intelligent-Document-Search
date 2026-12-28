@@ -49,8 +49,10 @@ const CLEARANCE_META: Record<
 > = {
   Public: { color: "success", icon: <PublicRoundedIcon sx={{ fontSize: 14 }} /> },
   Internal: { color: "info", icon: <ShieldRoundedIcon sx={{ fontSize: 14 }} /> },
+  Confidential: { color: "warning", icon: <GppMaybeRoundedIcon sx={{ fontSize: 14 }} /> },
   Restricted: { color: "warning", icon: <GppMaybeRoundedIcon sx={{ fontSize: 14 }} /> },
-  Confidential: { color: "error", icon: <LockPersonRoundedIcon sx={{ fontSize: 14 }} /> },
+  Secret: { color: "error", icon: <LockPersonRoundedIcon sx={{ fontSize: 14 }} /> },
+  "Top Secret": { color: "error", icon: <LockPersonRoundedIcon sx={{ fontSize: 14 }} /> },
 };
 
 function getMatchChip(

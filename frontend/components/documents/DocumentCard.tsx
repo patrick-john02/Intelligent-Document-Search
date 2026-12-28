@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React from "react";
 import Box from "@mui/material/Box";
 import Paper from "@mui/material/Paper";
 import Typography from "@mui/material/Typography";
@@ -14,17 +14,22 @@ import { alpha } from "@mui/material/styles";
 
 import MoreVertRoundedIcon from "@mui/icons-material/MoreVertRounded";
 import PlaceOutlinedIcon from "@mui/icons-material/PlaceOutlined";
+import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
 
 import { ArchiveDocument } from "./types";
-import { DOCUMENT_DRAG_MIME, formatOrderNo, getFileTypeBadge, getInitials } from "./documentsUtils";
+import {
+  formatOrderNo,
+  getClearanceChipColor,
+  getFileTypeBadge,
+  getInitials,
+} from "./documentsUtils";
 
 interface DocumentCardProps {
   document: ArchiveDocument;
   isSelected: boolean;
   isMutating?: boolean;
-  canDrag?: boolean;
   onSelect: () => void;
-  onDoubleClick: () => void;
+  onOpenPreview: () => void;
   onContextMenu: (event: React.MouseEvent<HTMLElement>, doc: ArchiveDocument) => void;
 }
 
@@ -32,51 +37,53 @@ export default function DocumentCard({
   document: doc,
   isSelected,
   isMutating = false,
-  canDrag = true,
   onSelect,
-  onDoubleClick,
+  onOpenPreview,
   onContextMenu,
 }: DocumentCardProps) {
-  const [isDragging, setIsDragging] = useState(false);
   const typeBadge = getFileTypeBadge(doc.fileType, doc.fileExtension);
   const displayOrderNo = formatOrderNo(doc.orderNo);
-  const draggable = canDrag && !isMutating;
 
   return (
     <Paper
       variant="outlined"
-      draggable={draggable}
-      onDragStart={(e) => {
-        if (!draggable) return;
-        e.dataTransfer.setData(DOCUMENT_DRAG_MIME, String(doc.id));
-        e.dataTransfer.setData("text/plain", doc.title);
-        e.dataTransfer.effectAllowed = "move";
-        setIsDragging(true);
-      }}
-      onDragEnd={() => setIsDragging(false)}
+      role="button"
+      tabIndex={0}
+      aria-pressed={isSelected}
+      aria-label={`${doc.title}${displayOrderNo ? `, Order ${displayOrderNo}` : ""}, ${doc.clearance} clearance`}
+      aria-busy={isMutating || undefined}
       onClick={(e) => {
         e.stopPropagation();
         onSelect();
       }}
       onDoubleClick={(e) => {
         e.stopPropagation();
-        onDoubleClick();
+        onOpenPreview();
       }}
-      aria-busy={isMutating || undefined}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === " ") {
+          e.preventDefault();
+          onSelect();
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          onOpenPreview();
+        }
+      }}
       sx={{
         p: 2,
         borderRadius: 2,
-        cursor: draggable ? "grab" : "pointer",
+        cursor: "pointer",
         bgcolor: isSelected ? "action.selected" : "background.paper",
         borderColor: isSelected ? "primary.main" : "divider",
         borderWidth: isSelected ? 2 : 1,
-        opacity: isMutating || isDragging ? 0.55 : 1,
+        opacity: isMutating ? 0.55 : 1,
         transition: "border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease",
         display: "flex",
         flexDirection: "column",
         justifyContent: "space-between",
         gap: 1.5,
-        minHeight: 168,
+        minHeight: 172,
         "@media (prefers-reduced-motion: reduce)": {
           transition: "none",
         },
@@ -87,11 +94,17 @@ export default function DocumentCard({
               ? "0 4px 18px rgba(0,0,0,0.3)"
               : "0 4px 14px rgba(0,0,0,0.06)",
         },
+        "&:focus-visible": {
+          outline: "2px solid",
+          outlineColor: "primary.main",
+          outlineOffset: 2,
+        },
       }}
     >
       <Box>
         <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1.25, mb: 1.25 }}>
           <Box
+            aria-hidden="true"
             sx={{
               p: 0.85,
               borderRadius: 1.25,
@@ -129,18 +142,34 @@ export default function DocumentCard({
             </Typography>
           </Box>
 
-          {isMutating ? (
-            <CircularProgress size={16} sx={{ mt: 0.5, mr: 0.5, flexShrink: 0 }} />
-          ) : (
-            <IconButton
-              size="small"
-              aria-label={`Actions for ${doc.title}`}
-              onClick={(e) => onContextMenu(e, doc)}
-              sx={{ p: 0.25, color: "text.secondary" }}
-            >
-              <MoreVertRoundedIcon sx={{ fontSize: 18 }} />
-            </IconButton>
-          )}
+          <Stack direction="row" spacing={0.25} sx={{ alignItems: "center", flexShrink: 0 }}>
+            <Tooltip title="Preview document">
+              <IconButton
+                size="small"
+                aria-label={`Preview ${doc.title}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenPreview();
+                }}
+                sx={{ color: "text.secondary", minWidth: 30, minHeight: 30 }}
+              >
+                <VisibilityOutlinedIcon sx={{ fontSize: 17 }} />
+              </IconButton>
+            </Tooltip>
+
+            {isMutating ? (
+              <CircularProgress size={16} sx={{ mx: 0.75 }} />
+            ) : (
+              <IconButton
+                size="small"
+                aria-label={`Actions for ${doc.title}`}
+                onClick={(e) => onContextMenu(e, doc)}
+                sx={{ color: "text.secondary", minWidth: 30, minHeight: 30 }}
+              >
+                <MoreVertRoundedIcon sx={{ fontSize: 18 }} />
+              </IconButton>
+            )}
+          </Stack>
         </Box>
 
         <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap", mb: doc.shelfLocation ? 1 : 0 }}>
@@ -152,6 +181,13 @@ export default function DocumentCard({
               sx={{ height: 20, fontSize: "0.68rem", fontWeight: 600, borderRadius: 1 }}
             />
           )}
+          <Chip
+            label={doc.clearance}
+            size="small"
+            color={getClearanceChipColor(doc.clearance)}
+            variant="outlined"
+            sx={{ height: 20, fontSize: "0.68rem", fontWeight: 700, borderRadius: 1 }}
+          />
           {doc.status === "Processing" && (
             <Chip
               label="Processing"

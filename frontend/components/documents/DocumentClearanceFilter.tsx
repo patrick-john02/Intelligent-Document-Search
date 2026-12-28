@@ -7,7 +7,7 @@ import Typography from "@mui/material/Typography";
 import Tooltip from "@mui/material/Tooltip";
 import ButtonBase from "@mui/material/ButtonBase";
 import Chip from "@mui/material/Chip";
-import { alpha, useTheme } from "@mui/material/styles";
+import { alpha, Theme, useTheme } from "@mui/material/styles";
 
 // Icons
 import SecurityRoundedIcon from "@mui/icons-material/SecurityRounded";
@@ -15,29 +15,34 @@ import PublicRoundedIcon from "@mui/icons-material/PublicRounded";
 import ShieldRoundedIcon from "@mui/icons-material/ShieldRounded";
 import GppMaybeRoundedIcon from "@mui/icons-material/GppMaybeRounded";
 import LockPersonRoundedIcon from "@mui/icons-material/LockPersonRounded";
+import VerifiedUserRoundedIcon from "@mui/icons-material/VerifiedUserRounded";
 import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
 
 import { DocumentClearanceFilterOption } from "./types";
+
+export type SemanticColorKey = "text" | "success" | "info" | "warning" | "error";
 
 export interface ClearanceItemConfig {
   value: DocumentClearanceFilterOption;
   label: string;
   shortLabel: string;
-  color: string;
-  bgLight: string;
-  bgDark: string;
+  paletteKey: SemanticColorKey;
   icon: React.ReactNode;
   description: string;
 }
 
+export function resolveClearanceColor(theme: Theme, paletteKey: SemanticColorKey): string {
+  if (paletteKey === "text") return theme.palette.text.secondary;
+  return theme.palette[paletteKey].main;
+}
+
+// Ordered strictly by backend CLEARANCE_ORDER: public < internal < confidential < secret < top_secret
 export const CLEARANCE_CONFIGS: ClearanceItemConfig[] = [
   {
     value: "All",
     label: "All Clearances",
     shortLabel: "All",
-    color: "#64748B",
-    bgLight: "rgba(100, 116, 139, 0.08)",
-    bgDark: "rgba(148, 163, 184, 0.15)",
+    paletteKey: "text",
     icon: <SecurityRoundedIcon sx={{ fontSize: 16 }} />,
     description: "Display all records regardless of security classification tier",
   },
@@ -45,41 +50,41 @@ export const CLEARANCE_CONFIGS: ClearanceItemConfig[] = [
     value: "Public",
     label: "Public",
     shortLabel: "Public",
-    color: "#10B981",
-    bgLight: "rgba(16, 185, 129, 0.1)",
-    bgDark: "rgba(16, 185, 129, 0.2)",
+    paletteKey: "success",
     icon: <PublicRoundedIcon sx={{ fontSize: 16 }} />,
-    description: "Freely accessible public ordinances, executive resolutions, and official gazettes",
+    description: "Accessible public ordinances, resolutions, and published issuances",
   },
   {
     value: "Internal",
     label: "Internal",
     shortLabel: "Internal",
-    color: "#3B82F6",
-    bgLight: "rgba(59, 130, 246, 0.1)",
-    bgDark: "rgba(59, 130, 246, 0.2)",
+    paletteKey: "info",
     icon: <ShieldRoundedIcon sx={{ fontSize: 16 }} />,
-    description: "Municipal staff memoranda, routine operational guidelines, and standard directives",
-  },
-  {
-    value: "Restricted",
-    label: "Restricted",
-    shortLabel: "Restricted",
-    color: "#F59E0B",
-    bgLight: "rgba(245, 158, 11, 0.1)",
-    bgDark: "rgba(245, 158, 11, 0.2)",
-    icon: <GppMaybeRoundedIcon sx={{ fontSize: 16 }} />,
-    description: "Departmental access restricted to finance, appraisal assessments, and tax registries",
+    description: "Internal agency memoranda, operational guidelines, and directives",
   },
   {
     value: "Confidential",
     label: "Confidential",
     shortLabel: "Confidential",
-    color: "#EF4444",
-    bgLight: "rgba(239, 68, 68, 0.1)",
-    bgDark: "rgba(239, 68, 68, 0.2)",
+    paletteKey: "warning",
+    icon: <GppMaybeRoundedIcon sx={{ fontSize: 16 }} />,
+    description: "Department-restricted financial, assessment, and legal records",
+  },
+  {
+    value: "Secret",
+    label: "Secret",
+    shortLabel: "Secret",
+    paletteKey: "error",
     icon: <LockPersonRoundedIcon sx={{ fontSize: 16 }} />,
-    description: "Executive clearance required: legal opinions, personnel audits, and sealed decrees",
+    description: "High-sensitivity executive and investigative records",
+  },
+  {
+    value: "Top Secret",
+    label: "Top Secret",
+    shortLabel: "Top Secret",
+    paletteKey: "error",
+    icon: <VerifiedUserRoundedIcon sx={{ fontSize: 16 }} />,
+    description: "Highest clearance tier requiring explicit authorization",
   },
 ];
 
@@ -111,16 +116,7 @@ export default function DocumentClearanceFilter({
         flexWrap: "wrap",
       }}
     >
-      {/* Classification Group Label + Pill Selector */}
-      <Stack
-        direction="row"
-        spacing={1}
-        sx={{
-          alignItems: "center",
-          flexWrap: "wrap",
-          rowGap: 1,
-        }}
-      >
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap", rowGap: 1 }}>
         <Typography
           variant="caption"
           sx={{
@@ -155,6 +151,7 @@ export default function DocumentClearanceFilter({
           {CLEARANCE_CONFIGS.map((cfg) => {
             const isSelected = selectedClearance === cfg.value;
             const count = clearanceCounts ? clearanceCounts[cfg.value] : undefined;
+            const toneColor = resolveClearanceColor(theme, cfg.paletteKey);
 
             return (
               <Tooltip
@@ -168,7 +165,7 @@ export default function DocumentClearanceFilter({
                       {cfg.description}
                     </Typography>
                     {count !== undefined && (
-                      <Typography variant="caption" sx={{ fontWeight: 600, color: cfg.color, display: "block", mt: 0.5 }}>
+                      <Typography variant="caption" sx={{ fontWeight: 600, color: toneColor, display: "block", mt: 0.5 }}>
                         {count} matching {count === 1 ? "record" : "records"}
                       </Typography>
                     )}
@@ -179,6 +176,7 @@ export default function DocumentClearanceFilter({
                 <span>
                   <ButtonBase
                     disabled={disabled}
+                    aria-pressed={isSelected}
                     onClick={() => onClearanceChange(cfg.value)}
                     sx={{
                       borderRadius: 2,
@@ -195,19 +193,18 @@ export default function DocumentClearanceFilter({
                       cursor: "pointer",
                       ...(isSelected
                         ? {
-                            bgcolor: isDarkMode ? alpha(cfg.color, 0.25) : alpha(cfg.color, 0.12),
-                            borderColor: cfg.color,
-                            color: isDarkMode ? "#FFFFFF" : cfg.color,
-                            boxShadow: `0 1px 6px ${alpha(cfg.color, 0.25)}`,
+                            bgcolor: isDarkMode ? alpha(toneColor, 0.25) : alpha(toneColor, 0.12),
+                            borderColor: toneColor,
+                            color: isDarkMode ? "text.primary" : toneColor,
                           }
                         : {
-                            bgcolor: isDarkMode ? "background.paper" : "background.paper",
+                            bgcolor: "background.paper",
                             borderColor: "divider",
                             color: "text.secondary",
                             "&:hover": {
-                              bgcolor: isDarkMode ? alpha(cfg.color, 0.15) : alpha(cfg.color, 0.06),
-                              borderColor: alpha(cfg.color, 0.4),
-                              color: isDarkMode ? "#FFFFFF" : cfg.color,
+                              bgcolor: isDarkMode ? alpha(toneColor, 0.15) : alpha(toneColor, 0.06),
+                              borderColor: alpha(toneColor, 0.4),
+                              color: isDarkMode ? "text.primary" : toneColor,
                             },
                           }),
                     }}
@@ -217,7 +214,7 @@ export default function DocumentClearanceFilter({
                       sx={{
                         display: "flex",
                         alignItems: "center",
-                        color: isSelected ? cfg.color : "text.secondary",
+                        color: isSelected ? toneColor : "text.secondary",
                       }}
                     >
                       {cfg.icon}
@@ -235,13 +232,9 @@ export default function DocumentClearanceFilter({
                           py: 0.1,
                           borderRadius: 1,
                           bgcolor: isSelected
-                            ? isDarkMode
-                              ? alpha("#FFFFFF", 0.15)
-                              : alpha(cfg.color, 0.2)
-                            : isDarkMode
-                            ? alpha(theme.palette.text.primary, 0.08)
+                            ? alpha(toneColor, 0.2)
                             : alpha(theme.palette.text.primary, 0.06),
-                          color: isSelected ? (isDarkMode ? "#FFFFFF" : cfg.color) : "text.secondary",
+                          color: isSelected ? (isDarkMode ? "text.primary" : toneColor) : "text.secondary",
                         }}
                       >
                         {count}
@@ -255,7 +248,6 @@ export default function DocumentClearanceFilter({
         </Stack>
       </Stack>
 
-      {/* Quick Reset indicator if a specific clearance is active */}
       {selectedClearance !== "All" && (
         <Tooltip title="Reset clearance filter to All">
           <Chip
@@ -268,17 +260,10 @@ export default function DocumentClearanceFilter({
               height: 24,
               fontSize: "0.72rem",
               fontWeight: 600,
-              bgcolor: (theme) => alpha(theme.palette.primary.main, 0.1),
+              bgcolor: alpha(theme.palette.primary.main, 0.1),
               color: "primary.main",
               border: "1px solid",
-              borderColor: (theme) => alpha(theme.palette.primary.main, 0.3),
-              "& .MuiChip-deleteIcon": {
-                color: "primary.main",
-                fontSize: 14,
-                "&:hover": {
-                  color: "primary.dark",
-                },
-              },
+              borderColor: alpha(theme.palette.primary.main, 0.3),
             }}
           />
         </Tooltip>

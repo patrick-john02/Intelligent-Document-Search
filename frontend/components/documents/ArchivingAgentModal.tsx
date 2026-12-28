@@ -27,7 +27,6 @@ import DescriptionOutlinedIcon from "@mui/icons-material/DescriptionOutlined";
 import ArrowForwardRoundedIcon from "@mui/icons-material/ArrowForwardRounded";
 import TerminalRoundedIcon from "@mui/icons-material/TerminalRounded";
 import VerifiedRoundedIcon from "@mui/icons-material/VerifiedRounded";
-import WavesRoundedIcon from "@mui/icons-material/WavesRounded";
 
 import { QueuedFile } from "./useArchivingTask";
 
@@ -38,8 +37,8 @@ interface ArchivingAgentModalProps {
   currentStep: string;
   steps: string[];
   queuedFiles: QueuedFile[];
-  isFinished: boolean;   // uploads done
-  isReviewing: boolean;  // Alon still reviewing at least one file
+  isFinished: boolean;
+  isReviewing: boolean;
   onMinimize: () => void;
   onDismiss: () => void;
 }
@@ -59,7 +58,6 @@ export default function ArchivingAgentModal({
   const activeFileName =
     queuedFiles.length === 1 ? queuedFiles[0].name : `${queuedFiles.length} files`;
 
-  // Real activity log: built from each file's actual upload + Alon state (no made-up numbers)
   type LogLine = { agent: "UPLOAD" | "ALON" | "ERROR"; text: string };
   const visibleLogs: LogLine[] = queuedFiles.flatMap((q): LogLine[] => {
     const lines: LogLine[] = [];
@@ -69,18 +67,28 @@ export default function ArchivingAgentModal({
       lines.push({ agent: "UPLOAD", text: `${q.name} uploaded${q.versionId ? ` (version #${q.versionId})` : ""}.` });
       const a = q.alon;
       if (a?.state === "waiting") lines.push({ agent: "ALON", text: `Waiting for OCR and indexing, then reviewing ${q.name}…` });
-      if (a?.state === "ready")
+      if (a?.state === "ready") {
         lines.push({
           agent: "ALON",
           text: `${q.name} → "${a.title}" (${a.documentType}) — ${a.issueCount} issue(s)${a.needsReview ? ", needs your review" : ""}.`,
         });
-      if (a?.state === "failed") lines.push({ agent: "ERROR", text: `Alon could not review ${q.name}${a.error ? `: ${a.error}` : ""}. You can re-run it in Archive Review.` });
-      if (a?.state === "timeout") lines.push({ agent: "ALON", text: `${q.name} is taking longer than usual. Its proposal will appear in Archive Review.` });
+      }
+      if (a?.state === "failed") {
+        lines.push({
+          agent: "ERROR",
+          text: `Alon could not review ${q.name}${a.error ? `: ${a.error}` : ""}. You can re-run it in Archive Review.`,
+        });
+      }
+      if (a?.state === "timeout") {
+        lines.push({
+          agent: "ALON",
+          text: `${q.name} is taking longer than usual. Its proposal will appear in Archive Review.`,
+        });
+      }
     }
     return lines;
   });
 
-  // "Review now" target: open the proposal directly if there's exactly one, otherwise the queue
   const readyIds = queuedFiles.flatMap((q) =>
     q.alon?.state === "ready" || q.alon?.state === "failed" ? [q.alon.proposalId] : []
   );
@@ -93,50 +101,41 @@ export default function ArchivingAgentModal({
       onClose={onMinimize}
       maxWidth="sm"
       fullWidth
+      aria-labelledby="archiving-agent-modal-title"
       slotProps={{
         paper: {
           sx: {
             borderRadius: 2.5,
-            position: "relative",
             overflow: "hidden",
-            boxShadow: (theme) =>
-              theme.palette.mode === "dark"
-                ? "0 0 36px rgba(0,0,0,0.85)"
-                : "0 10px 40px rgba(6, 182, 212, 0.16)",
           },
         },
       }}
     >
-      {/* Top Cyan / Emerald Progress Accent Bar */}
-      <Box
+      <DialogTitle
+        id="archiving-agent-modal-title"
         sx={{
-          height: 3.5,
-          background: isFinished
-            ? "linear-gradient(90deg, #10B981, #059669)"
-            : "linear-gradient(90deg, #06B6D4, #3B82F6, #10B981)",
+          pb: 1.25,
+          pt: 2,
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          borderBottom: "1px solid",
+          borderColor: "divider",
+          bgcolor: "background.default",
         }}
-      />
-
-      <DialogTitle sx={{ pb: 1, pt: 2, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
-          {/* Animated Alon Avatar */}
+      >
+        <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", minWidth: 0 }}>
           <Badge
             overlap="circular"
             anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
             variant="dot"
             sx={{
               "& .MuiBadge-badge": {
-                bgcolor: isFinished ? "#10B981" : "#06B6D4",
+                bgcolor: isFinished ? "success.main" : "info.main",
                 boxShadow: (theme) => `0 0 0 2px ${theme.palette.background.paper}`,
                 width: 9,
                 height: 9,
                 borderRadius: "50%",
-                animation: isFinished ? "none" : "pulse 2s infinite",
-                "@keyframes pulse": {
-                  "0%": { transform: "scale(0.95)", boxShadow: "0 0 0 0 rgba(6, 182, 212, 0.7)" },
-                  "70%": { transform: "scale(1)", boxShadow: "0 0 0 6px rgba(6, 182, 212, 0)" },
-                  "100%": { transform: "scale(0.95)", boxShadow: "0 0 0 0 rgba(6, 182, 212, 0)" },
-                },
               },
             }}
           >
@@ -144,25 +143,19 @@ export default function ArchivingAgentModal({
               src="/alon.png"
               alt="Alon"
               sx={{
-                width: 44,
-                height: 44,
-                bgcolor: "#FFFFFF",
+                width: 40,
+                height: 40,
+                bgcolor: "background.paper",
                 border: "2px solid",
-                borderColor: isFinished ? "success.main" : "#06B6D4",
-                boxShadow: isFinished
-                  ? "0 2px 10px rgba(16, 185, 129, 0.25)"
-                  : "0 2px 10px rgba(6, 182, 212, 0.25)",
-                "& img": {
-                  objectFit: "contain",
-                  p: 0.2,
-                },
+                borderColor: isFinished ? "success.main" : "info.main",
+                "& img": { objectFit: "contain", p: 0.2 },
               }}
             />
           </Badge>
 
-          <Box>
-            <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
-              <Typography variant="subtitle1" sx={{ fontWeight: 800, lineHeight: 1.2, fontSize: "1rem" }}>
+          <Box sx={{ minWidth: 0 }}>
+            <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+              <Typography variant="subtitle1" sx={{ fontWeight: 800, lineHeight: 1.2, fontSize: "0.98rem" }}>
                 {!isFinished ? "Uploading your records…" : isReviewing ? "Uploaded — Alon is reviewing" : "Ready for review"}
               </Typography>
               <Chip
@@ -174,25 +167,24 @@ export default function ArchivingAgentModal({
             </Stack>
             <Typography variant="caption" sx={{ color: "text.secondary", fontSize: "0.74rem" }}>
               {!isFinished
-                ? "Files are uploaded one at a time"
+                ? "Files are uploaded sequentially."
                 : isReviewing
-                ? "OCR, indexing and Alon's review run on the server. You can minimize this."
-                : "Alon's proposals are waiting in Archive Review"}
+                ? "OCR, indexing, and review continue on the server. You can minimize this."
+                : "Proposals are available in Archive Review."}
             </Typography>
           </Box>
         </Stack>
 
-        {/* Minimize Button */}
-        <Tooltip title="Minimize to background (continue browsing)">
+        <Tooltip title="Minimize to background">
           <IconButton
             size="small"
+            aria-label="Minimize archiving status modal"
             onClick={onMinimize}
             sx={{
               border: "1px solid",
               borderColor: "divider",
               borderRadius: 1.5,
               color: "text.secondary",
-              "&:hover": { bgcolor: "action.hover" },
             }}
           >
             <RemoveRoundedIcon fontSize="small" />
@@ -201,93 +193,46 @@ export default function ArchivingAgentModal({
       </DialogTitle>
 
       <DialogContent sx={{ py: 2 }}>
-        <Stack spacing={2.25}>
-          {/* Progress Bar & Percentage */}
+        <Stack spacing={2}>
+          {/* Real Upload Progress */}
           <Box>
-            <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 0.8 }}>
-              <Typography variant="caption" sx={{ fontWeight: 700, color: "text.primary" }}>
+            <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 0.75 }}>
+              <Typography variant="caption" role="status" aria-live="polite" sx={{ fontWeight: 700, color: "text.primary" }}>
                 {currentStep}
               </Typography>
               <Chip
                 label={`${progress}%`}
                 size="small"
                 color={isFinished ? "success" : "info"}
-                sx={{ height: 20, fontSize: "0.72rem", fontWeight: 800, borderRadius: 1 }}
+                variant="outlined"
+                sx={{ height: 20, fontSize: "0.72rem", fontWeight: 700, borderRadius: 1 }}
               />
             </Box>
             <LinearProgress
-              variant="determinate"
-              value={progress}
-              sx={{
-                height: 7,
-                borderRadius: 4,
-                bgcolor: (theme) => alpha(theme.palette.text.primary, 0.08),
-                "& .MuiLinearProgress-bar": {
-                  borderRadius: 4,
-                  bgcolor: isFinished ? "#10B981" : "#06B6D4",
-                },
-              }}
+              variant={!isFinished ? "determinate" : isReviewing ? "indeterminate" : "determinate"}
+              value={!isFinished ? progress : isReviewing ? undefined : 100}
+              color={isFinished ? "success" : "info"}
+              aria-label="Document upload and processing progress"
+              sx={{ height: 6, borderRadius: 3 }}
             />
           </Box>
 
-          {/* Fluid Ocean Wave Ingestion Visual (Alon Motif) */}
+          {/* Batch Summary */}
           <Paper
             variant="outlined"
             sx={{
-              p: 2,
-              borderRadius: 2,
-              bgcolor: (theme) =>
-                theme.palette.mode === "dark" ? "rgba(6, 182, 212, 0.05)" : "rgba(6, 182, 212, 0.03)",
-              border: "1px solid",
-              borderColor: alpha("#06B6D4", 0.3),
-              position: "relative",
-              overflow: "hidden",
-              "@keyframes alonWaveMove": {
-                "0%": { transform: "translateX(0)" },
-                "100%": { transform: "translateX(-50%)" },
-              },
+              p: 1.75,
+              borderRadius: 1.5,
+              bgcolor: (theme) => alpha(theme.palette.info.main, 0.04),
+              borderColor: "divider",
             }}
           >
-            {/* Animated Fluid Ocean Wave Layers */}
-            {!isFinished && (
+            <Stack direction="row" spacing={1.75} sx={{ alignItems: "center" }}>
               <Box
+                aria-hidden="true"
                 sx={{
-                  position: "absolute",
-                  bottom: 0,
-                  left: 0,
-                  right: 0,
-                  height: 38,
-                  overflow: "hidden",
-                  pointerEvents: "none",
-                  opacity: 0.65,
-                }}
-              >
-                <svg
-                  viewBox="0 0 1200 120"
-                  preserveAspectRatio="none"
-                  style={{
-                    width: "200%",
-                    height: "100%",
-                    animation: "alonWaveMove 4s linear infinite",
-                  }}
-                >
-                  <path
-                    d="M0,35 C150,85 350,5 500,50 C650,95 900,15 1200,55 L1200,120 L0,120 Z"
-                    fill="rgba(6, 182, 212, 0.28)"
-                  />
-                  <path
-                    d="M0,55 C200,105 400,15 600,65 C800,115 1000,25 1200,70 L1200,120 L0,120 Z"
-                    fill="rgba(2, 132, 199, 0.35)"
-                  />
-                </svg>
-              </Box>
-            )}
-
-            <Stack direction="row" spacing={2} sx={{ alignItems: "center", position: "relative", zIndex: 1 }}>
-              <Box
-                sx={{
-                  width: 48,
-                  height: 48,
+                  width: 44,
+                  height: 44,
                   borderRadius: 1.5,
                   bgcolor: "background.paper",
                   border: "1px solid",
@@ -299,42 +244,31 @@ export default function ArchivingAgentModal({
                 }}
               >
                 {isFinished ? (
-                  <CheckCircleRoundedIcon sx={{ fontSize: 26, color: "success.main" }} />
+                  <CheckCircleRoundedIcon sx={{ fontSize: 24, color: "success.main" }} />
                 ) : (
-                  <DescriptionOutlinedIcon sx={{ fontSize: 26, color: "#06B6D4" }} />
+                  <DescriptionOutlinedIcon sx={{ fontSize: 24, color: "info.main" }} />
                 )}
               </Box>
 
               <Box sx={{ minWidth: 0, flex: 1 }}>
-                <Typography variant="subtitle2" noWrap sx={{ fontWeight: 800, fontSize: "0.88rem" }}>
+                <Typography variant="subtitle2" noWrap sx={{ fontWeight: 700, fontSize: "0.86rem" }}>
                   {activeFileName}
                 </Typography>
-                <Stack direction="row" spacing={1} sx={{ alignItems: "center", mt: 0.5, flexWrap: "wrap", gap: 0.5 }}>
+                <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: "center", mt: 0.5, flexWrap: "wrap" }}>
                   <Chip
                     size="small"
+                    variant="outlined"
+                    color={isFinished ? "success" : "info"}
                     label={isFinished ? `${uploadedCount} of ${queuedFiles.length} uploaded` : "Uploading…"}
-                    icon={
-                      isFinished ? (
-                        <VerifiedRoundedIcon sx={{ fontSize: "12px !important", color: "#10B981" }} />
-                      ) : (
-                        <WavesRoundedIcon sx={{ fontSize: "12px !important", color: "#06B6D4" }} />
-                      )
-                    }
-                    sx={{
-                      height: 18,
-                      fontSize: "0.64rem",
-                      fontWeight: 700,
-                      bgcolor: "background.paper",
-                      border: "1px solid",
-                      borderColor: isFinished ? "success.main" : alpha("#06B6D4", 0.4),
-                      color: isFinished ? "success.main" : "#0284C7",
-                    }}
+                    icon={isFinished ? <VerifiedRoundedIcon sx={{ fontSize: 13 }} /> : undefined}
+                    sx={{ height: 20, fontSize: "0.68rem", fontWeight: 700 }}
                   />
                   {readyIds.length > 0 && (
                     <Chip
                       size="small"
+                      variant="outlined"
                       label={`${readyIds.length} proposal(s) ready`}
-                      sx={{ height: 18, fontSize: "0.64rem", fontWeight: 700, bgcolor: "background.paper", border: "1px solid", borderColor: "divider" }}
+                      sx={{ height: 20, fontSize: "0.68rem", fontWeight: 700 }}
                     />
                   )}
                 </Stack>
@@ -342,58 +276,54 @@ export default function ArchivingAgentModal({
             </Stack>
           </Paper>
 
-          {/* Live Agent Terminal Thought Stream */}
+          {/* Real Activity Log */}
           <Paper
-            elevation={0}
+            variant="outlined"
             sx={{
-              p: 1.75,
-              borderRadius: 2,
-              bgcolor: (theme) =>
-                theme.palette.mode === "dark" ? "#0F172A" : "#1E293B",
-              color: "#F8FAFC",
+              p: 1.5,
+              borderRadius: 1.5,
+              bgcolor: "background.default",
               fontFamily: "monospace",
-              maxHeight: 140,
+              maxHeight: 150,
               overflowY: "auto",
-              border: "1px solid",
-              borderColor: "divider",
             }}
           >
-            <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 1, pb: 0.5, borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
-              <TerminalRoundedIcon sx={{ fontSize: 16, color: "#06B6D4" }} />
-              <Typography variant="caption" sx={{ fontWeight: 800, letterSpacing: "0.05em", color: "#94A3B8", fontSize: "0.68rem" }}>
+            <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", mb: 1, pb: 0.5, borderBottom: "1px solid", borderColor: "divider" }}>
+              <TerminalRoundedIcon sx={{ fontSize: 15, color: "text.secondary" }} />
+              <Typography variant="caption" sx={{ fontWeight: 700, letterSpacing: "0.05em", color: "text.secondary", fontSize: "0.68rem" }}>
                 ACTIVITY LOG
               </Typography>
             </Stack>
 
-            <Stack spacing={0.75}>
+            <Stack spacing={0.6}>
               {visibleLogs.map((log, idx) => (
-                <Box key={idx} sx={{ display: "flex", gap: 1, fontSize: "0.72rem", lineHeight: 1.45 }}>
+                <Box key={idx} sx={{ display: "flex", gap: 1, fontSize: "0.73rem", lineHeight: 1.45 }}>
                   <Typography
                     component="span"
                     sx={{
-                      fontWeight: 800,
+                      fontWeight: 700,
                       fontSize: "inherit",
                       color:
                         log.agent === "ALON"
-                          ? "#38BDF8"
+                          ? "info.main"
                           : log.agent === "ERROR"
-                          ? "#F87171"
-                          : "#34D399",
+                          ? "error.main"
+                          : "success.main",
                       flexShrink: 0,
                     }}
                   >
                     [{log.agent}]
                   </Typography>
-                  <Typography component="span" sx={{ fontSize: "inherit", color: "#E2E8F0" }}>
+                  <Typography component="span" sx={{ fontSize: "inherit", color: "text.primary" }}>
                     {log.text}
                   </Typography>
                 </Box>
               ))}
               {(!isFinished || isReviewing) && (
                 <Box sx={{ display: "flex", alignItems: "center", gap: 1, pt: 0.25 }}>
-                  <CircularProgress size={10} sx={{ color: "#38BDF8" }} />
-                  <Typography variant="caption" sx={{ color: "#94A3B8", fontSize: "0.7rem", fontStyle: "italic" }}>
-                    {!isFinished ? "Uploading…" : "Checking for Alon's proposals every few seconds…"}
+                  <CircularProgress size={11} color="info" />
+                  <Typography variant="caption" sx={{ color: "text.secondary", fontSize: "0.7rem", fontStyle: "italic" }}>
+                    {!isFinished ? "Uploading…" : "Checking for Alon's proposals…"}
                   </Typography>
                 </Box>
               )}
@@ -401,19 +331,11 @@ export default function ArchivingAgentModal({
           </Paper>
 
           {/* Stepper Checklist */}
-          <Paper
-            variant="outlined"
-            sx={{
-              p: 1.75,
-              borderRadius: 2,
-              bgcolor: "background.paper",
-              borderColor: "divider",
-            }}
-          >
+          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 1.5 }}>
             <Typography
               variant="caption"
               sx={{
-                fontWeight: 800,
+                fontWeight: 700,
                 textTransform: "uppercase",
                 letterSpacing: "0.05em",
                 color: "text.secondary",
@@ -422,10 +344,10 @@ export default function ArchivingAgentModal({
                 fontSize: "0.7rem",
               }}
             >
-              Progress
+              Stages
             </Typography>
 
-            <Stack spacing={1}>
+            <Stack spacing={0.85}>
               {steps.map((st, i) => {
                 const isStepDone = stepIndex > i;
                 const isStepActive = stepIndex === i;
@@ -435,15 +357,12 @@ export default function ArchivingAgentModal({
                     key={st}
                     direction="row"
                     spacing={1.25}
-                    sx={{
-                      alignItems: "center",
-                      opacity: isStepDone || isStepActive ? 1 : 0.45,
-                    }}
+                    sx={{ alignItems: "center", opacity: isStepDone || isStepActive ? 1 : 0.45 }}
                   >
                     {isStepDone ? (
-                      <CheckCircleRoundedIcon sx={{ fontSize: 16, color: "#10B981" }} />
+                      <CheckCircleRoundedIcon sx={{ fontSize: 16, color: "success.main" }} />
                     ) : isStepActive ? (
-                      <CircularProgress size={14} thickness={5} sx={{ color: "#06B6D4" }} />
+                      <CircularProgress size={14} thickness={5} color="info" />
                     ) : (
                       <Box
                         sx={{
@@ -473,11 +392,11 @@ export default function ArchivingAgentModal({
         </Stack>
       </DialogContent>
 
-      <DialogActions sx={{ px: 3, pb: 2, pt: 1, justifyContent: "space-between", borderTop: "1px solid", borderColor: "divider" }}>
+      <DialogActions sx={{ px: 3, pb: 2, pt: 1.25, justifyContent: "space-between", borderTop: "1px solid", borderColor: "divider" }}>
         {!isFinished ? (
           <>
-            <Typography variant="caption" sx={{ color: "text.secondary", fontStyle: "italic", fontSize: "0.74rem" }}>
-              Uploading… you can minimize and keep working.
+            <Typography variant="caption" sx={{ color: "text.secondary", fontSize: "0.74rem" }}>
+              You can minimize and continue browsing.
             </Typography>
 
             <Button
@@ -485,46 +404,25 @@ export default function ArchivingAgentModal({
               size="small"
               onClick={onMinimize}
               endIcon={<ArrowForwardRoundedIcon sx={{ fontSize: 15 }} />}
-              sx={{
-                borderRadius: 1.5,
-                textTransform: "none",
-                fontWeight: 600,
-                fontSize: "0.8rem",
-              }}
             >
-              Minimize & Work in Background
+              Minimize
             </Button>
           </>
         ) : (
           <Stack direction="row" spacing={1} sx={{ width: "100%" }}>
-          <Button
-            variant="outlined"
-            component={Link}
-            href={reviewHref}
-            onClick={onDismiss}
-            disabled={readyIds.length === 0}
-            sx={{ borderRadius: 1.5, textTransform: "none", fontWeight: 700, py: 1, flex: 1 }}
-          >
-            {readyIds.length === 0 ? "Waiting for Alon…" : "Review now"}
-          </Button>
-          <Button
-            variant="contained"
-            color="primary"
-            onClick={onDismiss}
-            sx={{
-              borderRadius: 1.5,
-              textTransform: "none",
-              fontWeight: 700,
-              py: 1,
-              flex: 1,
-              background: "linear-gradient(135deg, #10B981, #059669)",
-              "&:hover": {
-                background: "linear-gradient(135deg, #059669, #047857)",
-              },
-            }}
-          >
-            Close
-          </Button>
+            <Button
+              variant="outlined"
+              component={Link}
+              href={reviewHref}
+              onClick={onDismiss}
+              disabled={readyIds.length === 0}
+              sx={{ flex: 1 }}
+            >
+              {readyIds.length === 0 ? "Waiting for Alon…" : "Review now"}
+            </Button>
+            <Button variant="contained" color="primary" onClick={onDismiss} sx={{ flex: 1 }}>
+              Close
+            </Button>
           </Stack>
         )}
       </DialogActions>
