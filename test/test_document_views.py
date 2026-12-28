@@ -5,7 +5,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from api.models.document import DocumentModel
 from api.models.enums.docs import ClearanceLevel
@@ -39,7 +39,7 @@ def mutation_client():
 
     def client_for(user, document):
         # Exercise routing, validation, policy, and the pre-commit state using a session double.
-        db = AsyncMock()
+        db = AsyncMock(spec=AsyncSession)
         db.execute.return_value = SimpleNamespace(scalar_one_or_none=lambda: document)
         db.get.return_value = None
         app.dependency_overrides[document_views.get_db] = lambda: db
