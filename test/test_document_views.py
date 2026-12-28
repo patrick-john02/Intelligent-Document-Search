@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from api.models.document import DocumentModel
 from api.models.enums.docs import ClearanceLevel
-from api.views import document_views
+from api.views import category_views, document_views
 from test.test_search_api import postgres  # noqa: F401
 
 
@@ -151,6 +151,7 @@ async def test_mutation_requires_clearance_and_ownership_or_grant(mutation_clien
 async def document_api(postgres):  # noqa: F811
     app = FastAPI()
     app.include_router(document_views.router, prefix="/api")
+    app.include_router(category_views.router, prefix="/api")
     sessions = async_sessionmaker(postgres)
     user = make_user()
 
@@ -300,3 +301,23 @@ async def test_classification_requires_visibility_and_mutation_rights(
     else:
         confirm.assert_not_awaited()
         reindex.assert_not_called()
+
+
+@pytest.mark.parametrize("path,method", [("/create", "POST"), ("/1/update", "PATCH"), ("/1/delete", "PATCH")])
+async def test_category_mutations_require_permission(document_api, path, method):
+    client, user, _ = document_api
+    user.is_superuser = True
+    response = await client.request(method, f"/api/categories{path}", data={"name": "Renamed"})
+    assert response.status_code == 403
+
+
+async def test_category_delete_conflict_and_empty_204(document_api):
+    client, user, _ = document_api
+    user.system_role = make_user("categories:write").system_role
+    response = await client.patch("/api/categories/1/delete")
+    assert response.status_code == 409
+    created = await client.post("/api/categories/create", data={"name": "Unused"})
+    assert created.status_code == 201
+    response = await client.patch(f"/api/categories/{created.json()['id']}/delete")
+    assert response.status_code == 204
+    assert response.content == b""
