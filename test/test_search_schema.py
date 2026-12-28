@@ -67,7 +67,6 @@ def test_saved_criteria_can_read_old_short_queries_and_ignore_extra_keys():
 
 
 @pytest.mark.parametrize(("grant", "permission"), [
-    ("*", READ_ALL_DOCUMENTS),
     ("documents:read_all", READ_ALL_DOCUMENTS),
     ("documents.read_all", READ_ALL_DOCUMENTS),
     ("document:read_all", READ_ALL_DOCUMENTS),
@@ -78,6 +77,12 @@ def test_saved_criteria_can_read_old_short_queries_and_ignore_extra_keys():
 ])
 def test_permission_aliases(grant, permission):
     assert has_permission({grant}, permission)
+
+
+def test_wildcard_denies_record_read_grants():
+    assert not has_permission({"*"}, READ_ALL_DOCUMENTS)
+    assert not has_permission({"*"}, READ_PUBLIC_DOCUMENTS)
+
     assert not has_permission(set(), permission)
     assert not has_permission({"document:write"}, permission)
 
@@ -149,7 +154,7 @@ async def test_search_statements_compile_for_postgres():
             return []
 
     request = SearchRequest(query="filing penalty", filters={"category_id": 1})
-    user = SimpleNamespace(id=1, is_superuser=True)
+    user = SimpleNamespace(id=1, is_superuser=True, system_role=None)
     eligible = search._eligible_documents(user, request.filters)
     ranked = search._ranked_documents(request, eligible)
     conditions = search._facet_conditions(ranked, request.filters)

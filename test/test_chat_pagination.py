@@ -148,7 +148,7 @@ async def test_empty_history_page(chat_client, url):
     client, _ = chat_client
     response = await client.get(url)
     assert response.status_code == 200
-    assert response.json() == {"items": [], "has_more": False, "next_cursor": None}
+    assert response.json() == {"items": [], "has_more": False, "next_cursor": None, "is_restricted": False}
 
 
 @pytest.mark.anyio
