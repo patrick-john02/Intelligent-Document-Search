@@ -271,3 +271,32 @@ async def test_restore_own_record_ignores_title(document_api, params):
         assert record.clearance_level == ClearanceLevel.PUBLIC
         assert record.title == "Archive"
         assert record.updated_at.tzinfo is None
+
+
+@pytest.mark.parametrize("version_id,grants,expected", [
+    (21, (), 200),
+    (11, ("document:read_public",), 403),
+    (11, ("document:read_public", "document.write"), 200),
+    (41, ("documents:read_all", "documents:write"), 404),
+    (61, (), 404),
+])
+async def test_classification_requires_visibility_and_mutation_rights(
+    document_api, version_id, grants, expected, monkeypatch,
+):
+    from unittest.mock import Mock
+
+    client, user, _ = document_api
+    user.system_role = make_user(*grants).system_role
+    confirm = AsyncMock()
+    reindex = Mock()
+    monkeypatch.setattr(document_views, "confirm_classification", confirm)
+    monkeypatch.setattr(document_views, "reindex_from_checkpoint", reindex)
+
+    response = await client.patch(f"{PREFIX}/versions/{version_id}/classification", json={"label": "Order"})
+    assert response.status_code == expected
+    if expected == 200:
+        confirm.assert_awaited_once_with(version_id, "Order", user.id)
+        reindex.assert_called_once_with(version_id)
+    else:
+        confirm.assert_not_awaited()
+        reindex.assert_not_called()

@@ -231,7 +231,19 @@ async def confirm_document_type(
     version_id: int,
     payload: ClassificationConfirm,
     current_user: Users = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
 ):
+    query = (
+        select(DocumentModel)
+        .join(DocumentModel.versions)
+        .where(DocumentVersion.id == version_id, readable_documents_filter(current_user))
+    )
+    document = (await db.execute(query)).scalar_one_or_none()
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document version not found")
+    if not can_manage_document(current_user, document):
+        raise HTTPException(status_code=403, detail="You are not allowed to confirm classification")
+
     try:
         await confirm_classification(version_id, payload.label, current_user.id)
     except ValueError as e:
