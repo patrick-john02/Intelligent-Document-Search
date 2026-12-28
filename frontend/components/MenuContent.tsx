@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import List from "@mui/material/List";
 import ListItem from "@mui/material/ListItem";
 import ListItemButton from "@mui/material/ListItemButton";
@@ -14,7 +15,8 @@ import Chip from "@mui/material/Chip";
 import { useAuth } from "@/context/AuthContext";
 import { getDefaultRole, DashboardRole } from "./dashboard/types";
 import { MAIN_NAV_ITEMS, SECONDARY_NAV_ITEMS } from "./dashboard/navigationConfig";
-import { countPending, ARCHIVE_REVIEW_CHANGED } from "@/lib/archiveReviewApi";
+import { listQueue, ARCHIVE_REVIEW_CHANGED } from "@/lib/archiveReviewApi";
+import { queryKeys, STALE_TIMES } from "@/lib/queryKeys";
 
 interface MenuContentProps {
   currentRole?: DashboardRole;
@@ -23,6 +25,7 @@ interface MenuContentProps {
 export default function MenuContent({ currentRole }: MenuContentProps) {
   const pathname = usePathname();
   const { user } = useAuth();
+  const queryClient = useQueryClient();
 
   // If role is passed as prop (e.g. from RoleSwitcherBar in design mode), use it;
   // otherwise determine from logged-in user!
@@ -39,17 +42,24 @@ export default function MenuContent({ currentRole }: MenuContentProps) {
   const secondaryHeader =
     effectiveRole === "staff" ? "My Workspace" : "System & Settings";
 
-  // Real number of Alon proposals waiting for review (replaces the old hardcoded '3')
-  const [pendingCount, setPendingCount] = useState<number>(0);
+  // Share pending queue cache with NotificationPopover to avoid duplicate requests
   const canReview = Boolean(user) && (effectiveRole === "staff" || effectiveRole === "admin");
+  const pendingQuery = useQuery({
+    queryKey: queryKeys.archiveReview.queue("pending", 200),
+    queryFn: () => listQueue("pending", 200),
+    enabled: canReview,
+    staleTime: STALE_TIMES.archiveReviewQueue,
+  });
+  const pendingCount = pendingQuery.data?.length ?? 0;
 
   useEffect(() => {
     if (!canReview) return;
-    const refresh = () => countPending().then(setPendingCount).catch(() => setPendingCount(0));
-    refresh();                                                   // on load and on every page change
-    window.addEventListener(ARCHIVE_REVIEW_CHANGED, refresh);    // right after accept/reject/rerun
+    const refresh = () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.archiveReview.all });
+    };
+    window.addEventListener(ARCHIVE_REVIEW_CHANGED, refresh);
     return () => window.removeEventListener(ARCHIVE_REVIEW_CHANGED, refresh);
-  }, [canReview, pathname]);
+  }, [canReview, queryClient]);
 
   // Filter items matching the effective role (+ live badge on "Archive Review")
   const visiblePrimary = MAIN_NAV_ITEMS.filter((item) =>
