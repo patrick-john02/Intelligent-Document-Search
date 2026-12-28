@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 
 from core.configurations import app_settings
+from core.file_storage import install_upload_limit
 from core.openapi_categories import setup_category_dropdown
 from agents.checkpointer import init_checkpointer, close_checkpointer
 
@@ -58,3 +59,4 @@ app.include_router(archive_review_views.router, prefix="/api")
 
 add_pagination(app)
 setup_category_dropdown(app)
+install_upload_limit(app, app_settings.MAX_UPLOAD_BYTES)

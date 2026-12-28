@@ -10,6 +10,9 @@ import os
 
 load_dotenv()
 
+from pydantic import Field
+
+
 class AppSettings(BaseSettings):
     TOOLS_SOURCE: Literal["local", "mcp"] = "local"
     RESEARCHER_TOOLS_SOURCE: Literal["local", "mcp"] | None = None
@@ -58,6 +61,7 @@ class AppSettings(BaseSettings):
     RERANKER_CANDIDATE_POOL: int = 20
     RERANKER_TOP_K: int = 5
     DOCUMENT_PATH: str = "./documents/"
+    MAX_UPLOAD_BYTES: int = Field(default=50 * 1024 * 1024, gt=0)
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
     
