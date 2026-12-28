@@ -34,6 +34,7 @@ import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
 
 export interface ConversationItem {
   id: string;
+  isRestricted?: boolean;
   title: string;
   date: string;
 }
@@ -237,7 +238,7 @@ export default function ConversationSidebar({
                   key={conv.id}
                   disablePadding
                   secondaryAction={
-                    (onRename || onDelete) && (
+                    !conv.isRestricted && (onRename || onDelete) && (
                       <Tooltip title="Conversation options">
                         <IconButton
                           edge="end"

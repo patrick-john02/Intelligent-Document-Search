@@ -61,6 +61,7 @@ interface ChatMessageItemProps {
   onOpenCitation: (citation: ChatCitation) => void;
   isGenerating?: boolean;
   canRegenerate?: boolean;
+  isRestricted?: boolean;
   regenerateDisabledReason?: string;
 }
 
@@ -71,6 +72,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
   onOpenCitation,
   isGenerating = false,
   canRegenerate = true,
+  isRestricted = false,
   regenerateDisabledReason,
 }: ChatMessageItemProps) {
   const [expandedDocId, setExpandedDocId] = useState<string | null>(null);
@@ -508,7 +510,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
       )}
 
       {/* Response Action Bar: Copy, Refresh, Like, Dislike */}
-      <Box
+      {!isRestricted && <Box
         sx={{
           display: "flex",
           justifyContent: "flex-end",
@@ -620,7 +622,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
             )}
           </IconButton>
         </Tooltip>
-      </Box>
+      </Box>}
     </Paper>
   );
 });

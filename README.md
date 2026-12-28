@@ -90,6 +90,10 @@ ACCESS_TOKEN_EXPIRE_MINUTES=30
 LANGCHAIN_TRACING_V2=false
 ```
 
+**Enable chat follow-ups.** Set `CHAT_LEGACY_MAX_CONVERSATION_ID` in the API environment before starting chat. Use `0` only for a verified empty installation with no prior conversations or LangGraph checkpoints. For an existing installation, use the fixed cutoff recorded during the [security cutover](documents_audit_and_plan.md). If no cutoff was recorded, follow the [chat cutoff runbook](deployment/chat-cutoff.md) before setting it. Never recalculate it on each restart.
+
+When this setting is missing, a first message can stream successfully, but every saved conversation is restricted. After configuring the cutoff, restart the API and send two messages in a new chat. Conversations at or below the cutoff remain restricted.
+
 Generate a random value for `SECRET_KEY` with:
 
 ```powershell
@@ -261,6 +265,7 @@ The `test/` directory includes automated tests and scripts that call live servic
 | Database connection fails | `DATABASE_URL` matches the running database; check containers with `docker compose --env-file .env -f deployment/docker-compose.yml ps`. |
 | Search reports incompatible vector dimensions | The active embedding model matches the model used for stored chunks. Regenerate embeddings after a model switch. |
 | Ollama model is unavailable | Ollama is running, the configured model has been pulled, and `OLLAMA_BASE_URL` is correct. |
+| Chat follow-up returns HTTP 409 | Check the [chat cutoff runbook](deployment/chat-cutoff.md). A new chat supports only one turn while the cutoff is unset. |
 | Chat fails or hangs on Windows | Start with `uv run python run.py --reload`; check provider credentials and database connectivity. |
 | Frontend cannot reach the API | The API is running on port 8000, `NEXT_PUBLIC_API_URL` includes `/api`, and `CORS_ORIGINS` includes the frontend origin. Restart the frontend after changing its environment file. |
 

@@ -1,4 +1,6 @@
+import json
 from collections.abc import AsyncIterator
+from contextlib import nullcontext
 from datetime import date, datetime
 
 import pytest
@@ -36,6 +38,9 @@ class ChatTestSession:
 
     async def commit(self) -> None:
         self.session.commit()
+
+    async def refresh(self, instance) -> None:
+        self.session.refresh(instance)
 
 
 @pytest.fixture
@@ -232,6 +237,36 @@ async def test_saved_citations_include_visible_exact_version(chat_client):
          "title": "Canonical title", "page_number": 2}
     ]
     assert response.json()["items"][0]["citations"] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("boundary", "expected"), [(None, 409), (3, 200)])
+async def test_stream_follow_up_respects_legacy_boundary(chat_client, monkeypatch, boundary, expected):
+    from api.views import chat_view
+
+    client, session = chat_client
+    calls = []
+
+    async def stream(state, *, config, stream_mode):
+        calls.append(config["configurable"]["thread_id"])
+        yield "updates", {}
+
+    monkeypatch.setattr(chat_view.app_settings, "CHAT_LEGACY_MAX_CONVERSATION_ID", boundary)
+    monkeypatch.setattr(chat_view.agent_app, "astream", stream)
+    monkeypatch.setattr(chat_view, "SessionLocal", lambda: nullcontext(ChatTestSession(session)))
+    url = "/api/chat/talk/stream"
+    first = await client.post(url, json={"content": "First question"})
+    assert first.status_code == 200 and "event:done" in first.text
+    meta = next(line for line in first.text.splitlines() if line.startswith("data:"))
+    thread = json.loads(meta.removeprefix("data:"))["conversation_id"]
+    follow_up = await client.post(url, json={"conversation_id": thread, "content": "Continue"})
+    assert follow_up.status_code == expected
+    if expected == 409:
+        assert follow_up.json()["detail"] == chat_view.RESTRICTED_CONVERSATION_DETAIL
+        assert calls == [str(thread)]
+    else:
+        assert "event:done" in follow_up.text
+        assert calls == [str(thread), str(thread)]
 
 
 @pytest.mark.anyio

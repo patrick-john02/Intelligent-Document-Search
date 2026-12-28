@@ -37,7 +37,11 @@ import type { ChatCitation, MentionableDocument } from "@/lib/chatApi";
 export type { ReferencedDoc, ChatMessage };
 
 // ---------- Backend response shapes (/api/chat) ----------
+const RESTRICTED_NOTICE =
+  "Previous conversations are restricted following a security update. You can start a new conversation to continue.";
+
 interface ApiConversation {
+  is_restricted?: boolean;
   id: number;
   title: string;
   user_id: number;
@@ -55,6 +59,7 @@ interface ApiChatMessage {
 }
 
 interface PaginatedChatMessagesResponse {
+  is_restricted?: boolean;
   items: ApiChatMessage[];
   has_more: boolean;
   next_cursor: number | null;
@@ -102,6 +107,7 @@ const cleanAiText = (text: string): string =>
 
 const toConversationItem = (c: ApiConversation): ConversationItem => ({
   id: String(c.id),
+  isRestricted: c.is_restricted,
   title: c.title,
   date: formatConvDate(c.created_at),
 });
@@ -134,6 +140,18 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
   // States
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [activeConvId, setActiveConvId] = useState<string>(""); // "" = new, unsaved chat
+  // History and write conflicts can reveal a restriction before the sidebar refreshes.
+  const [restrictedIds, setRestrictedIds] = useState<ReadonlySet<string>>(new Set());
+  const markRestricted = useCallback((id: string) => {
+    setRestrictedIds((prev) => prev.has(id) ? prev : new Set(prev).add(id));
+  }, []);
+  const sidebarConversations = React.useMemo(() => conversations.map((item) =>
+    restrictedIds.has(item.id) && !item.isRestricted
+      ? { ...item, isRestricted: true, title: "Restricted conversation" }
+      : item
+  ), [conversations, restrictedIds]);
+  const activeConversation = sidebarConversations.find((item) => item.id === activeConvId);
+  const isRestricted = restrictedIds.has(activeConvId) || !!activeConversation?.isRestricted;
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
   const [activeCitation, setActiveCitation] = useState<ChatCitation | null>(null);
   const citationTriggerRef = useRef<HTMLElement | null>(null);
@@ -368,9 +386,12 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
     restoreOverflowAnchor();
   }, [restoreOverflowAnchor]);
 
+  const listRequest = useRef(0);
   const loadConversations = useCallback(async () => {
+    const request = ++listRequest.current;
     try {
       const data = await api.get<ApiConversation[]>("/chat/list");
+      if (request !== listRequest.current) return;
       setConversations(data.map(toConversationItem));
     } catch (err) {
       console.error("Failed to load conversations", err);
@@ -409,6 +430,7 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
         });
         // Request identity also guards switching away and back to the same conversation.
         if (historyAbortRef.current === historyController) {
+          if (data.is_restricted) markRestricted(id);
           const hasMore = Boolean(data.has_more && data.next_cursor !== null);
           const cursor = hasMore ? data.next_cursor : null;
           hasMoreHistoryRef.current = hasMore;
@@ -432,8 +454,16 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
         }
       }
     },
-    [abortHistoryRequests, resetPaginationState]
+    [abortHistoryRequests, resetPaginationState, markRestricted]
   );
+
+  const refreshRestrictedConversation = useCallback((id: string) => {
+    markRestricted(id);
+    void loadConversations();
+    if (activeConvRef.current === id && id) {
+      void loadConversationHistory(id);
+    }
+  }, [loadConversationHistory, loadConversations, markRestricted]);
 
   const handleSelectConversation = (id: string) => {
     if (id === activeConvRef.current) return;
@@ -470,6 +500,10 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
         return;
       }
 
+      if (data.is_restricted && !isRestricted) {
+        refreshRestrictedConversation(convId);
+        return;
+      }
       const olderMessages = data.items.map(toChatMessage);
       const hasMore = Boolean(data.has_more && data.next_cursor !== null);
       const nextCursor = hasMore ? data.next_cursor : null;
@@ -507,7 +541,7 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
         setIsLoadingOlderHistory(false);
       }
     }
-  }, [capturePrependAnchor]);
+  }, [capturePrependAnchor, refreshRestrictedConversation, isRestricted]);
 
   useEffect(() => {
     const root = scrollContainerRef.current;
@@ -537,6 +571,12 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
     isLoadingHistoryRef.current = false;
     activeConvRef.current = "";
     setActiveConvId("");
+    setRestrictedIds((prev) => {
+      if (!prev.has("")) return prev;
+      const next = new Set(prev);
+      next.delete("");
+      return next;
+    });
     setActiveCitation(null);
     citationTriggerRef.current = null;
     setMessages([]);
@@ -557,8 +597,9 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
     try {
       await api.patch(`/chat/${id}`, { title: newTitle });
     } catch (err) {
-      console.error("Failed to rename conversation", err);
       setConversations(previous);
+      if (err instanceof ApiError && err.status === 409) return refreshRestrictedConversation(id);
+      console.error("Failed to rename conversation", err);
     }
   };
 
@@ -573,8 +614,9 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
     try {
       await api.delete(`/chat/delete/${id}`);
     } catch (err) {
-      console.error("Failed to delete conversation", err);
       setConversations(previous);
+      if (err instanceof ApiError && err.status === 409) return refreshRestrictedConversation(id);
+      console.error("Failed to delete conversation", err);
     }
   };
 
@@ -589,7 +631,7 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
 
   // Streams the supervisor's reply (POST /chat/talk/stream): live status, then the answer word by word
   const sendPrompt = async (prompt: string, activeDocs: MentionableDocument[] = []) => {
-    if (historyAbortRef.current) return;
+    if (historyAbortRef.current || isRestricted || isGenerating) return;
     setHistoryError(null);
     const targetedDocs = activeDocs.length > 0 ? activeDocs : undefined; // for the UI chips
     const sentConvId = activeConvRef.current;
@@ -698,6 +740,11 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
         return;
       }
       if (!stillHere()) return;
+      if (err instanceof ApiError && err.status === 409) {
+        if (!sentConvId) setMessages([]);
+        refreshRestrictedConversation(sentConvId);
+        return;
+      }
       notifyOrFollow();
       setMessages((prev) => [
         ...prev.filter((m) => m.id !== aiTempId),
@@ -720,6 +767,7 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
   // Response Feedback Actions: Like, Dislike, Regenerate
   const handleFeedback = useCallback(async (msgId: string, type: "liked" | "disliked") => {
     if (!isSavedMessage(msgId)) return;
+    const id = activeConvRef.current;
     const current = messagesRef.current.find((m) => m.id === msgId)?.feedback;
     if (current === type) return; // backend can't clear a rating, so no un-toggle
 
@@ -727,10 +775,11 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
     try {
       await api.patch(`/chat/messages/${msgId}/feedback`, { is_helpful: type === "liked" });
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) return refreshRestrictedConversation(id);
       console.error("Failed to save feedback", err);
       setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, feedback: current ?? null } : m)));
     }
-  }, []);
+  }, [refreshRestrictedConversation]);
 
   // Re-asks the question that produced this answer (adds a new Q&A pair)
   const handleRegenerate = useCallback((msgId: string) => {
@@ -743,8 +792,7 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
   }, []);
 
   const firstUserMessageIndex = messages.findIndex((m) => m.sender === "user");
-  const activeConversationTitle =
-    conversations.find((c) => c.id === activeConvId)?.title ?? "New Chat";
+  const activeConversationTitle = activeConversation?.title ?? (isRestricted ? "Restricted conversation" : "New Chat");
 
   return (
     <AppTheme {...props}>
@@ -864,7 +912,7 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
           >
             {/* Left Pane: Conversations Sidebar (persistent on md+, Drawer on xs/sm) */}
             <ConversationSidebar
-              conversations={conversations}
+              conversations={sidebarConversations}
               activeId={activeConvId}
               onSelect={handleSelectConversation}
               onNewChat={handleNewChat}
@@ -1046,13 +1094,14 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
                             onRegenerate={handleRegenerate}
                             onOpenCitation={handleOpenCitation}
                             isGenerating={isGenerating}
-                            canRegenerate={canRegenerate}
+                            isRestricted={isRestricted}
+                            canRegenerate={!isRestricted && canRegenerate}
                             regenerateDisabledReason={regenerateDisabledReason}
                           />
                         );
                       })}
                     </>
-                  ) : (
+                  ) : isRestricted ? null : (
                     /* Modern Empty State with Suggested Prompts Grid */
                     <ChatEmptyState
                       onSelectPrompt={(prompt) => sendPrompt(prompt)}
@@ -1120,9 +1169,27 @@ export default function ChatPage(props: { disableCustomTheme?: boolean }) {
               </Box>
 
               {/* Chat Composer Bar (Pinned at Bottom, aligned with the reading column) */}
+              {isRestricted && (
+                <Alert
+                  severity="info"
+                  action={
+                    <>
+                      {isGenerating && <Button color="inherit" size="small" onClick={handleStopGenerating}>Stop</Button>}
+                      <Button color="inherit" size="small" onClick={handleNewChat}>New Chat</Button>
+                    </>
+                  }
+                  sx={{
+                    mx: "auto", width: "100%", maxWidth: 860, flexWrap: "wrap", alignItems: "center",
+                    "& .MuiAlert-message": { minWidth: 0, flex: "1 1 180px" },
+                    "& .MuiAlert-action": { pt: 0, pl: { xs: 0, sm: 2 } },
+                  }}
+                >
+                  {RESTRICTED_NOTICE}
+                </Alert>
+              )}
               <Box
                 component="fieldset"
-                disabled={isLoadingHistory}
+                disabled={isLoadingHistory || isRestricted}
                 sx={{
                   border: 0,
                   m: 0,

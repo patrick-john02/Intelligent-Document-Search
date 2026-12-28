@@ -8,110 +8,102 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import { alpha } from "@mui/material/styles";
 
-import DeleteOutlineRoundedIcon from "@mui/icons-material/DeleteOutlineRounded";
+import DeleteSweepOutlinedIcon from "@mui/icons-material/DeleteSweepOutlined";
 import FactCheckOutlinedIcon from "@mui/icons-material/FactCheckOutlined";
-import RuleFolderOutlinedIcon from "@mui/icons-material/RuleFolderOutlined";
-import VerifiedOutlinedIcon from "@mui/icons-material/VerifiedOutlined";
+import GppMaybeOutlinedIcon from "@mui/icons-material/GppMaybeOutlined";
+import VerifiedUserOutlinedIcon from "@mui/icons-material/VerifiedUserOutlined";
 
-import type {
-  ClassificationQuality,
-  RecentIngestion,
-  ReviewSummary,
-} from "@/lib/adminDashboardApi";
-import type { ArchiveDocument } from "@/components/documents/types";
+import type { ClassificationQuality, ReviewSummary } from "@/lib/adminDashboardApi";
 import type { AuditSectionState } from "./useAdminAudit";
 
 interface AuditKpiStripProps {
   reviewSummary: AuditSectionState<ReviewSummary | null>;
   classificationQuality: AuditSectionState<ClassificationQuality | null>;
-  recentIngestions: AuditSectionState<RecentIngestion[]>;
-  retentionVault: AuditSectionState<ArchiveDocument[]>;
-}
-
-interface KpiCardSpec {
-  label: string;
-  value: string;
-  caption: string;
-  isLoading: boolean;
-  hasError: boolean;
-  paletteKey: "warning" | "success" | "info" | "error" | "primary";
-  icon: React.ReactElement;
+  clearanceBreakdown: { total: number; restricted: number };
+  ingestionsLoading: boolean;
+  ingestionsError: string | null;
+  vaultCount: number;
+  vaultLoading: boolean;
+  vaultError: string | null;
 }
 
 export default function AuditKpiStrip({
   reviewSummary,
   classificationQuality,
-  recentIngestions,
-  retentionVault,
+  clearanceBreakdown,
+  ingestionsLoading,
+  ingestionsError,
+  vaultCount,
+  vaultLoading,
+  vaultError,
 }: AuditKpiStripProps) {
-  const rs = reviewSummary.data;
-  const cq = classificationQuality.data;
-  const ingestions = recentIngestions.data;
-  const activeCount = ingestions.filter(
-    (item) => item.processing_status === "queued" || item.processing_status === "processing"
-  ).length;
-  const failedCount = ingestions.filter((item) => item.processing_status === "failed").length;
+  const attentionCount = reviewSummary.data?.total_needing_attention ?? 0;
+  const attentionBreakdown = reviewSummary.data
+    ? `${reviewSummary.data.pending_archive_review} archive · ${reviewSummary.data.failed_archiving} failed · ${reviewSummary.data.classification_review + reviewSummary.data.text_review} QA`
+    : "Pending archive, failed & QA checks";
 
+  const agreementPct = classificationQuality.data?.agreement_percent;
   const agreementDisplay =
-    cq && cq.agreement_percent !== null ? `${Math.round(cq.agreement_percent)}%` : "No data";
+    agreementPct !== null && agreementPct !== undefined ? `${Math.round(agreementPct)}%` : "—";
+  const agreementCaption = classificationQuality.data
+    ? classificationQuality.data.compared_versions > 0
+      ? `${classificationQuality.data.matches}/${classificationQuality.data.compared_versions} verified matches`
+      : "No compared human verifications yet"
+    : "Human vs. ensemble verification";
 
-  const cards: KpiCardSpec[] = [
+  const cards: {
+    label: string;
+    value: string;
+    caption: string;
+    isLoading: boolean;
+    hasError: boolean;
+    paletteKey: "warning" | "success" | "primary" | "info";
+    icon: React.ReactElement;
+  }[] = [
     {
       label: "Needs Attention",
-      value: rs ? String(rs.total_needing_attention) : "—",
-      caption: reviewSummary.error
-        ? "Summary unavailable"
-        : rs
-          ? `${rs.pending_archive_review} archive · ${rs.failed_archiving} failed · ${rs.classification_review + rs.text_review} verify`
-          : "Pending compliance actions",
+      value: reviewSummary.error ? "—" : String(attentionCount),
+      caption: reviewSummary.error ? "Unavailable — retry below" : attentionBreakdown,
       isLoading: reviewSummary.isLoading,
       hasError: Boolean(reviewSummary.error),
-      paletteKey: rs && rs.total_needing_attention > 0 ? "warning" : "success",
-      icon: <RuleFolderOutlinedIcon sx={{ fontSize: 19 }} />,
+      paletteKey: "warning",
+      icon: <GppMaybeOutlinedIcon sx={{ fontSize: 19 }} />,
     },
     {
       label: "Classification Agreement",
       value: classificationQuality.error ? "—" : agreementDisplay,
-      caption: classificationQuality.error
-        ? "Metrics unavailable"
-        : cq && cq.compared_versions > 0
-          ? `${cq.matches} of ${cq.compared_versions} compared (${cq.reviewed_versions} reviewed)`
-          : "No verified comparisons yet",
+      caption: classificationQuality.error ? "Unavailable — retry below" : agreementCaption,
       isLoading: classificationQuality.isLoading,
       hasError: Boolean(classificationQuality.error),
       paletteKey: "success",
-      icon: <VerifiedOutlinedIcon sx={{ fontSize: 19 }} />,
+      icon: <VerifiedUserOutlinedIcon sx={{ fontSize: 19 }} />,
     },
     {
-      label: "Ingestions Tracked",
-      value: recentIngestions.error ? "—" : String(ingestions.length),
-      caption: recentIngestions.error
-        ? "Ledger unavailable"
-        : activeCount > 0 || failedCount > 0
-          ? `${activeCount} in progress · ${failedCount} failed (latest 50)`
-          : "All tracked versions settled (latest 50)",
-      isLoading: recentIngestions.isLoading,
-      hasError: Boolean(recentIngestions.error),
-      paletteKey: failedCount > 0 ? "error" : "info",
+      label: "Recent Ingestions",
+      value: ingestionsError ? "—" : String(clearanceBreakdown.total),
+      caption: ingestionsError
+        ? "Unavailable — retry below"
+        : `${clearanceBreakdown.restricted} confidential or higher`,
+      isLoading: ingestionsLoading,
+      hasError: Boolean(ingestionsError),
+      paletteKey: "primary",
       icon: <FactCheckOutlinedIcon sx={{ fontSize: 19 }} />,
     },
     {
       label: "Retention Vault",
-      value: retentionVault.error ? "—" : String(retentionVault.data.length),
-      caption: retentionVault.error
-        ? "Vault unavailable"
-        : "Soft-deleted records held for recovery",
-      isLoading: retentionVault.isLoading,
-      hasError: Boolean(retentionVault.error),
-      paletteKey: "primary",
-      icon: <DeleteOutlineRoundedIcon sx={{ fontSize: 19 }} />,
+      value: vaultError ? "—" : String(vaultCount),
+      caption: vaultError ? "Unavailable — retry below" : "Soft-deleted records retained",
+      isLoading: vaultLoading,
+      hasError: Boolean(vaultError),
+      paletteKey: "info",
+      icon: <DeleteSweepOutlinedIcon sx={{ fontSize: 19 }} />,
     },
   ];
 
   return (
     <Box
       component="section"
-      aria-label="Audit and compliance summary metrics"
+      aria-label="Audit and compliance overview metrics"
       sx={{
         display: "grid",
         gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr", lg: "repeat(4, 1fr)" },
@@ -126,7 +118,7 @@ export default function AuditKpiStrip({
             p: 2,
             borderRadius: 2,
             bgcolor: "background.paper",
-            borderColor: card.hasError ? "error.main" : "divider",
+            borderColor: card.hasError ? "error.light" : "divider",
             display: "flex",
             alignItems: "flex-start",
             justifyContent: "space-between",
@@ -150,15 +142,7 @@ export default function AuditKpiStrip({
             {card.isLoading ? (
               <Skeleton variant="text" width={64} height={36} sx={{ my: 0.25 }} />
             ) : (
-              <Typography
-                variant="h5"
-                sx={{
-                  fontWeight: 800,
-                  lineHeight: 1.3,
-                  my: 0.25,
-                  color: card.hasError ? "error.main" : "text.primary",
-                }}
-              >
+              <Typography variant="h5" sx={{ fontWeight: 800, lineHeight: 1.3, my: 0.25 }}>
                 {card.value}
               </Typography>
             )}
@@ -184,9 +168,8 @@ export default function AuditKpiStrip({
               alignItems: "center",
               justifyContent: "center",
               flexShrink: 0,
-              bgcolor: (theme) =>
-                alpha(theme.palette[card.hasError ? "error" : card.paletteKey].main, 0.1),
-              color: card.hasError ? "error.main" : `${card.paletteKey}.main`,
+              bgcolor: (theme) => alpha(theme.palette[card.paletteKey].main, 0.1),
+              color: `${card.paletteKey}.main`,
             }}
           >
             {card.icon}
