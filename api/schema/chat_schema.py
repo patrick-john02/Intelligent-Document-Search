@@ -37,6 +37,7 @@ class ConversationsResponse(BaseModel):
     title: str
     user_id: int
     created_at: datetime
+    is_restricted: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 

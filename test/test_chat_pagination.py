@@ -232,3 +232,27 @@ async def test_saved_citations_include_visible_exact_version(chat_client):
          "title": "Canonical title", "page_number": 2}
     ]
     assert response.json()["items"][0]["citations"] == []
+
+
+@pytest.mark.anyio
+async def test_conversation_list_reports_restricted_state(chat_client, monkeypatch):
+    from core.configurations import app_settings
+
+    client, _ = chat_client
+    monkeypatch.setattr(app_settings, "CHAT_LEGACY_MAX_CONVERSATION_ID", None)
+    response = await client.get("/api/chat/list")
+    assert response.status_code == 200
+    assert {item["id"] for item in response.json()} == {1, 3}
+    assert all(
+        item["is_restricted"] is True and item["title"] == "Restricted conversation"
+        for item in response.json()
+    )
+
+    monkeypatch.setattr(app_settings, "CHAT_LEGACY_MAX_CONVERSATION_ID", 0)
+    response = await client.get("/api/chat/list")
+    assert response.status_code == 200
+    assert {item["id"] for item in response.json()} == {1, 3}
+    assert all(
+        item["is_restricted"] is False and item["title"] != "Restricted conversation"
+        for item in response.json()
+    )
