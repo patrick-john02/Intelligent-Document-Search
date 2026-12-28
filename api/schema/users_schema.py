@@ -21,7 +21,7 @@ class UserSchema(BaseModel):
 
     is_active: bool
     is_superuser: bool
-    system_role: str
+    system_role: enumerate
 
     model_config = ConfigDict(from_attributes=True)
 

@@ -38,6 +38,8 @@ export const STALE_TIMES = {
   documentsSettled: 30 * SECOND,
   /** GET /api/archive/queue — pending and failed archive proposals for review/notifications. */
   archiveReviewQueue: 30 * SECOND,
+  /** GET /api/user_management/lists — managed personnel accounts directory. */
+  userManagement: 30 * SECOND,
   /** GET /api/admin/dashboard — executive summary KPI counts and period deltas. */
   adminSummary: 30 * SECOND,
   /** GET /api/admin/dashboard/activity-trend — monthly bucketed activity series. */
@@ -106,6 +108,10 @@ export const queryKeys = {
     all: ["archive-review"] as const,
     queue: (status: string, limit: number) =>
       ["archive-review", "queue", { status, limit }] as const,
+  },
+  userManagement: {
+    all: ["user-management"] as const,
+    lists: () => ["user-management", "lists"] as const,
   },
   categories: {
     all: ["categories"] as const,
