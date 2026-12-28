@@ -321,3 +321,12 @@ async def test_category_delete_conflict_and_empty_204(document_api):
     response = await client.patch(f"/api/categories/{created.json()['id']}/delete")
     assert response.status_code == 204
     assert response.content == b""
+
+
+async def test_document_versions_do_not_expose_server_paths(document_api):
+    client, _, _ = document_api
+    response = await client.get(f"{PREFIX}/2")
+    assert response.status_code == 200
+    versions = response.json()["versions"]
+    assert versions
+    assert all("storage_path" not in version for version in versions)
