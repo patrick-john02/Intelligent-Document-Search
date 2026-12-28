@@ -77,13 +77,13 @@ def test_saved_criteria_can_read_old_short_queries_and_ignore_extra_keys():
 ])
 def test_permission_aliases(grant, permission):
     assert has_permission({grant}, permission)
+    assert not has_permission(set(), permission)
 
 
 def test_wildcard_denies_record_read_grants():
     assert not has_permission({"*"}, READ_ALL_DOCUMENTS)
     assert not has_permission({"*"}, READ_PUBLIC_DOCUMENTS)
 
-    assert not has_permission(set(), permission)
     assert not has_permission({"document:write"}, permission)
 
 
