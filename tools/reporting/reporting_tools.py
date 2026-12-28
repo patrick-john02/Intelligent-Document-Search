@@ -13,7 +13,7 @@ from api.models.document import(
 from api.models.enums.docs import ProposalStatus, ClassificationStatus
 from api.models.users import Users
 from core.database import SessionLocal
-from tools.access.permissions import clearance_filter
+from tools.access.permissions import active_document_filter
 from tools.records.lookup import RecordsFilters, _base_query, _apply_filters
 
 logger=logging.getLogger(__name__)
@@ -48,7 +48,7 @@ def _attention_query(kind: str, *columns):
         select(*columns)
         .select_from(DocumentModel)
         .join(DocumentVersion, DocumentVersion.document_id == DocumentModel.id)
-        .where(DocumentModel.is_deleted.is_(False), clearance_filter())
+        .where(active_document_filter())
     )
     if kind in ("pending_review", "failed_archiving"):
         status = ProposalStatus.PENDING if kind == "pending_review" else ProposalStatus.FAILED

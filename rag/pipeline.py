@@ -21,7 +21,7 @@ from rag.storage import (
     index_chunks_from_database,
 )
 from agents.archiving_agent.runner import run_alon
-from rag.archive_store import get_uploader_clearance, save_alon_result
+from rag.archive_store import save_alon_result
 
 
 logger = logging.getLogger(__name__)
@@ -125,8 +125,7 @@ async def _classify(document_version_id: int) -> int:
 #Never fails the pipeline and never changes version.status (search needs it to stay 'indexed').
 async def _archive_review(document_version_id: int)->int:
     try:
-        levels = await get_uploader_clearance(document_version_id)
-        result = await run_alon(document_version_id, levels)
+        result = await run_alon(document_version_id)
         proposal_id = await save_alon_result(document_version_id, result)
         logger.info(
             f"[archive_review] version {document_version_id}:proposal {proposal_id}"

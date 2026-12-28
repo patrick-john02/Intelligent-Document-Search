@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from api.models.document import DocumentModel, DocumentVersion, DocumentCategory
 from core.dependencies import SessionLocal
-from tools.access.permissions import clearance_filter, current_allowed_clearance
+from tools.access.permissions import AccessPrincipal, active_document_filter, current_access_principal
 from core.configurations import supervisor_model
 from agents.state import SupervisorState
 from agents.supervisor_tools import SUPERVISOR_TOOLS
@@ -27,7 +27,7 @@ CATEGORIES_TTL_SECONDS = 300            # categories rarely change; avoid a DB q
 TARGETS_TTL_SECONDS = 60                # covers the repeated agent_node calls within one turn
 
 _categories_cache: tuple[float, list[str]] | None = None
-_targets_cache: dict[tuple, tuple[float, list[tuple[int, str, str]]]] = {}
+_targets_cache: dict[tuple[tuple[int, ...], AccessPrincipal], tuple[float, list[tuple[int, str, str]]]] = {}
 
 
 def _last_human_index(messages) -> int:
@@ -46,13 +46,12 @@ def _shorten_old_tool_results(messages):
 
 
 async def _load_targets(attachment_ids: list[int]) -> list[tuple[int, str, str]]:
-    """(id, title, file_name) for the documents the user targeted with @, in the order they were added.
-    Clearance-filtered (current_allowed_clearance is set per request), so nothing above the user leaks."""
-    if not attachment_ids:
+    """Load readable target metadata in the order chosen by the user."""
+    principal = current_access_principal.get()
+    if not attachment_ids or principal is None:
         return []
 
-    # cache per (ids, clearance) so the same turn doesn't re-query on every supervisor call
-    key = (tuple(attachment_ids), tuple(current_allowed_clearance.get() or []))
+    key = (tuple(attachment_ids), principal)
     cached = _targets_cache.get(key)
     if cached and time.monotonic() - cached[0] < TARGETS_TTL_SECONDS:
         return cached[1]
@@ -64,13 +63,13 @@ async def _load_targets(attachment_ids: list[int]) -> list[tuple[int, str, str]]
                 .join(DocumentVersion, DocumentVersion.document_id == DocumentModel.id)
                 .where(
                     DocumentModel.id.in_(attachment_ids),
-                    DocumentModel.is_deleted.is_(False),
                     DocumentVersion.is_current.is_(True),
-                    clearance_filter(),
+                    active_document_filter(),
                 )
             )).all()
     except Exception:
-        return [(i, "", "") for i in attachment_ids]   # fall back to IDs only
+        logger.exception("Could not load authorized chat targets")
+        return []
     by_id = {r.id: (r.id, r.title, r.file_name) for r in rows}
     targets = [by_id[i] for i in attachment_ids if i in by_id]
 

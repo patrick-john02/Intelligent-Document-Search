@@ -383,3 +383,33 @@ id = "test/test_document_views.py::test_failed_upload_rolls_back_and_discards_fi
 kind = "unit"
 covers = ["P0.4", "D15"]
 min_cases = 1
+
+[[tests]]
+id = "test/test_retrieval_access.py::test_version_resolver_applies_principal_and_live_clearance"
+kind = "db"
+covers = ["D23", "D25", "P0.12"]
+min_cases = 4
+
+[[tests]]
+id = "test/test_retrieval_access.py::test_uploader_principal_loads_explicit_grants_and_denies_inactive"
+kind = "db"
+covers = ["D23", "P0.12"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_retrieval_access.py::test_unset_principal_prevents_version_lookup"
+kind = "unit"
+covers = ["D23", "P0.12"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_retrieval_access.py::test_archive_client_requires_explicit_read_all"
+kind = "unit"
+covers = ["D24", "D25", "P0.12"]
+min_cases = 3
+
+[[tests]]
+id = "test/test_retrieval_access.py::test_target_cache_separates_users_and_grants"
+kind = "db"
+covers = ["RR2", "P0.12"]
+min_cases = 1

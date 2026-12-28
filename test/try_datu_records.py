@@ -1,13 +1,12 @@
 import asyncio
+import sys
 import uuid
 from langchain_core.messages import HumanMessage
-from api.models.enums.docs import CLEARANCE_ORDER
-from tools.access.permissions import current_allowed_clearance
+from test.access_helpers import as_test_user
 from agents.graph import app
 
 
-async def main():
-    current_allowed_clearance.set(list(CLEARANCE_ORDER.keys()))
+async def exercise():
     config = {"configurable": {"thread_id": f"test-{uuid.uuid4()}"}}
 
     questions = [
@@ -24,6 +23,12 @@ async def main():
         print(f"\nQ: {q}\nDatu called: {new_calls}\nA: {result['messages'][-1].text}")
 
 
-asyncio.run(main())
+async def main(user_id: int):
+    async with as_test_user(user_id):
+        await exercise()
+
+
+if __name__ == "__main__":
+    asyncio.run(main(int(sys.argv[1])))
 
 #uv run python -m test.try_datu_records
