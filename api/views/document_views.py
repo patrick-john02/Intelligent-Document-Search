@@ -5,7 +5,9 @@ from fastapi import (
 
 from pydantic import BaseModel
 from rag.classification.store import confirm_classification
-from tools.access.permissions import visible_document_filters
+from tools.access.permissions import (
+    READ_ALL_DOCUMENTS, WRITE_DOCUMENTS, has_permission, visible_document_filters,
+)
 from rag.pipeline import reindex_from_checkpoint
 from fastapi_pagination import Page, add_pagination, paginate
 from sqlalchemy import select, desc, func, update, or_
@@ -84,7 +86,7 @@ async def get_all_documents(
         # DocumentModel.is_deleted.is_(False),
     )
 
-    if "*" in permission or "document.read_all" in permission:
+    if has_permission(permission, READ_ALL_DOCUMENTS):
         query = document_query
 
     elif "documents:read_public" in permission:
@@ -122,7 +124,7 @@ async def get_all_deleted_records(
         DocumentModel.is_deleted.is_(True),
     )
 
-    if not ("*" in permission or "document:write" in permission):
+    if not has_permission(permission, WRITE_DOCUMENTS):
         query = query.where(DocumentModel.created_by_id == current_user.id)
 
     results = await db.execute(query)
@@ -142,7 +144,7 @@ async def get_document(
         DocumentModel.is_deleted.is_(False), 
     )
 
-    if "*" in permission or "documents.read_all" in permission:
+    if has_permission(permission, READ_ALL_DOCUMENTS):
         query = document_query
 
     elif "document:read_public" in permission:
@@ -197,7 +199,7 @@ async def download_document_version(
         )
 
     document = version.document
-    is_admin = "*" in permission or "documents:read_all" in permission
+    is_admin = has_permission(permission, READ_ALL_DOCUMENTS)
     is_public = "document:read_public" in permission and document.clearance_level == ClearanceLevel.PUBLIC
     is_owner = document.created_by_id == current_user.id
 
@@ -241,7 +243,7 @@ async def update_document(
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document Not Found!!")
 
-    is_admin = "*" in permission or "document:write" in permission
+    is_admin = has_permission(permission, WRITE_DOCUMENTS)
     is_owner = document.created_by_id == current_user.id
 
 
@@ -302,7 +304,7 @@ async def delete_document(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found or already deleted")
     
 
-    is_admin = "*" in permission or "document:write" in permission
+    is_admin = has_permission(permission, WRITE_DOCUMENTS)
     is_owner = doc.created_by_id == current_user.id
 
     if not(is_admin or is_owner):
@@ -560,7 +562,7 @@ async def deleted_records_lists(
     if not document:
         raise HTTPException( status_code=status.HTTP_404_NOT_FOUND, detail="Document not Found")
 
-    is_admin = "*" in permission or "document:write" in permission
+    is_admin = has_permission(permission, WRITE_DOCUMENTS)
     is_owner = document.created_by_id == current_user.id
 
     if not (is_admin or is_owner):

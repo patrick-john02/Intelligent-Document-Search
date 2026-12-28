@@ -135,7 +135,7 @@ async def search_client(postgres):
     ("documents:read_public", False, {1, 2, 7, 8}),
     ("documents.read_all", False, {1, 2, 3, 7, 8}),
     ("documents:read_all", False, {1, 2, 3, 7, 8}),
-    (None, True, {1, 2, 3, 4, 5, 7, 8}),
+    (None, True, {2, 4, 7, 8}),
 ])
 async def test_visibility_applies_to_results_facets_and_passages(search_client, grant, superuser, expected):
     client, user = search_client

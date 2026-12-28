@@ -72,13 +72,10 @@ def get_password_hash(password):
     return password_hash.hash(password)
 
 def get_user_permissions(user: Users) -> set[str]:
-    if user.is_superuser:
-        return {"*"}
-
-    if not user.system_role or not user.system_role.role_permissions:
-        return set()
-
-    return {perm.permission_name for perm in user.system_role.role_permissions}
+    permissions = {"*"} if user.is_superuser else set()
+    if user.system_role:
+        permissions.update(perm.permission_name for perm in user.system_role.role_permissions)
+    return permissions
 
 
 async def get_user(db: AsyncSession, username: str) -> Users | None:
