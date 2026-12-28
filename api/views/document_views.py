@@ -7,7 +7,8 @@ from pydantic import BaseModel
 from rag.classification.store import confirm_classification
 from tools.access.permissions import (
     WRITE_DOCUMENTS, authorize_clearance_change, can_manage_document,
-    has_permission, readable_documents_filter,
+    clearance_filter, get_user_clearance_levels, has_permission, readable_documents_filter,
+    vault_document_filter,
 )
 from rag.pipeline import reindex_from_checkpoint
 from fastapi_pagination import Page, add_pagination, paginate
@@ -105,6 +106,7 @@ async def get_all_deleted_records(
 
     query = select(DocumentModel).where(
         DocumentModel.is_deleted.is_(True),
+        clearance_filter(get_user_clearance_levels(current_user)),
     )
 
     if not has_permission(permission, WRITE_DOCUMENTS):
@@ -489,38 +491,22 @@ async def upload_new_version(
 @router.post("/{document_id}/deleted-records", status_code=status.HTTP_200_OK, response_model=DocumentDeleteSchema)
 async def deleted_records_lists(
     document_id: int,
-    title: str,
-    db:AsyncSession=Depends(get_db),
-    current_user: Users = Depends(get_current_active_user)
+    title: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: Users = Depends(get_current_active_user),
 ):
-    permission=get_user_permissions(current_user)
-
     query = select(DocumentModel).where(
-        DocumentModel.is_deleted.is_(True),
         DocumentModel.id == document_id,
+        vault_document_filter(current_user),
     )
-
-    result = await db.execute(query)
-    document = result.scalar_one_or_none()
-
-
-    if not document:
-        raise HTTPException( status_code=status.HTTP_404_NOT_FOUND, detail="Document not Found")
-
-    is_admin = has_permission(permission, WRITE_DOCUMENTS)
-    is_owner = document.created_by_id == current_user.id
-
-    if not (is_admin or is_owner):
-        # 403, not 401: the user is authenticated but not allowed. A 401 would make the
-        # frontend refresh the token and retry for nothing.
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="You are not allowed to retrieve this document"
-        )
+    document = (await db.execute(query)).scalar_one_or_none()
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if not can_manage_document(current_user, document):
+        raise HTTPException(status_code=403, detail="You are not allowed to restore this document")
 
     document.is_deleted = False
-    document.updated_at = datetime.now(manila_tz)
-
+    document.updated_at = datetime.now(manila_tz).replace(tzinfo=None)
+    message = f"Document {document.title} retrieved successfully"
     await db.commit()
-    return {"message": f"Document {title} retrieved successfully", "id": document_id}
-
-
+    return {"message": message, "id": document_id}

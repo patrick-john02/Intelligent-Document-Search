@@ -228,3 +228,46 @@ async def test_download_applies_read_policy(document_api, grant, version_id, exp
     assert response.status_code == expected
     if expected == 200:
         assert response.content == b"synthetic document"
+
+
+@pytest.mark.parametrize(
+    "grants,listed,restore_status",
+    [
+        ((), {2, 6}, 404),
+        (("documents:read_all",), {2, 6}, 403),
+        (("document.write",), {1, 2, 6}, 404),
+        (("document.write", "documents:read_all"), {1, 2, 6}, 200),
+    ],
+)
+async def test_vault_listing_and_restore_use_distinct_grants(document_api, grants, listed, restore_status):
+    from sqlalchemy import update
+
+    client, user, sessions = document_api
+    user.system_role = make_user(*grants).system_role
+    async with sessions() as db:
+        await db.execute(update(DocumentModel).where(DocumentModel.id.in_((1, 2, 4))).values(is_deleted=True))
+        await db.commit()
+    response = await client.get(f"{PREFIX}/deleted-records")
+    assert response.status_code == 200
+    assert {record["id"] for record in response.json()} == listed
+    response = await client.post(f"{PREFIX}/1/deleted-records")
+    assert response.status_code == restore_status
+    response = await client.post(f"{PREFIX}/4/deleted-records")
+    assert response.status_code == 404
+    async with sessions() as db:
+        record = await db.get(DocumentModel, 1)
+        assert record.clearance_level == ClearanceLevel.PUBLIC
+        assert record.is_deleted == (restore_status != 200)
+
+
+@pytest.mark.parametrize("params", [{}, {"title": "ignored"}])
+async def test_restore_own_record_ignores_title(document_api, params):
+    client, _, sessions = document_api
+    response = await client.post(f"{PREFIX}/6/deleted-records", params=params)
+    assert response.status_code == 200
+    async with sessions() as db:
+        record = await db.get(DocumentModel, 6)
+        assert not record.is_deleted
+        assert record.clearance_level == ClearanceLevel.PUBLIC
+        assert record.title == "Archive"
+        assert record.updated_at.tzinfo is None
