@@ -1,4 +1,5 @@
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -100,3 +101,92 @@ async def test_target_cache_separates_users_and_grants(postgres, monkeypatch):
             assert bool(await nodes._load_targets([3])) is visible
         finally:
             current_access_principal.reset(token)
+
+
+@pytest.mark.anyio
+@pytest.mark.security_db
+@pytest.mark.parametrize("grants,visible", [
+    ((), {2}),
+    (("document:read_public",), {1, 2}),
+    (("documents.read_all",), {1, 2, 3}),
+])
+async def test_chat_and_dashboard_use_record_grants(postgres, grants, visible):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from api.views import chat_view, dashboard
+
+    app = FastAPI()
+    app.include_router(chat_view.router)
+    app.include_router(dashboard.router)
+    user = make_user(*grants)
+    sessions = async_sessionmaker(postgres)
+
+    async def get_db():
+        async with sessions() as db:
+            yield db
+
+    app.dependency_overrides[chat_view.get_db] = get_db
+    app.dependency_overrides[chat_view.get_current_active_user] = lambda: user
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        mentions = await client.get("/chat/mentionable-documents")
+        assert mentions.status_code == 200
+        assert {item["id"] for item in mentions.json()} == visible
+        documents = await client.get("/dashboard/recent-documents")
+        assert documents.status_code == 200
+        assert {item["id"] for item in documents.json()} == visible | {7, 8}
+        response = await client.post("/chat/talk", json={"content": "Review", "attachment_ids": [5]})
+        assert response.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_chat_returned_artifacts_match_authorized_citations():
+    from api.schema.chat_schema import ChatCitationResponse
+    from api.views.chat_view import _authorized_source_artifacts
+
+    authorized = ChatCitationResponse(id=1, document_id=2, version_id=21, title="Allowed", page_number=None)
+    allowed = {"document_id": 2, "document_version_id": 21}
+    artifacts = [
+        allowed,
+        {"document_id": 2, "document_version_id": 22, "file_name": "unapproved"},
+        {"document_id": 1, "document_version_id": 21},
+        {"document_id": 3},
+    ]
+    assert _authorized_source_artifacts(artifacts, [authorized]) == [allowed]
+    assert _authorized_source_artifacts(artifacts, []) == []
+
+
+@pytest.mark.anyio
+async def test_runner_uses_uploader_principal_and_restores_context(monkeypatch):
+    from agents.archiving_agent import runner
+    from tools.access.permissions import current_allowed_clearance
+
+    uploader = principal_for(make_user("document:read_public", user_id=2))
+    inherited = principal_for(make_user("documents:read_all", superuser=True))
+    load = AsyncMock(return_value=uploader)
+    monkeypatch.setattr(runner, "get_uploader_principal", load)
+    monkeypatch.setattr(runner, "_fast_path_enabled", lambda: True)
+    monkeypatch.setattr(runner, "_can_use_fast_path", lambda _: True)
+    proposal = SimpleNamespace(summary="Synthetic review")
+    monkeypatch.setattr(runner, "_build_fast_path_proposal", lambda _: proposal)
+    monkeypatch.setattr(runner, "_apply_guardrails", lambda result, _: result)
+
+    async def inspect_dossier(version_id):
+        assert version_id == 21
+        assert current_access_principal.get() == uploader
+        assert current_allowed_clearance.get() == list(uploader.levels)
+        return object()
+
+    dossier = AsyncMock(side_effect=inspect_dossier)
+    monkeypatch.setattr(runner, "build_archive_dossier", dossier)
+    access_token = current_access_principal.set(inherited)
+    levels_token = current_allowed_clearance.set(list(inherited.levels))
+    try:
+        assert (await runner.run_alon(21)).proposal is proposal
+        assert current_access_principal.get() == inherited
+        assert current_allowed_clearance.get() == list(inherited.levels)
+        load.return_value = None
+        assert (await runner.run_alon(21)).proposal is None
+        dossier.assert_awaited_once_with(21)
+    finally:
+        current_allowed_clearance.reset(levels_token)
+        current_access_principal.reset(access_token)

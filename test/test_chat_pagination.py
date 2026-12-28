@@ -214,7 +214,7 @@ async def test_saved_citations_include_visible_exact_version(chat_client):
             {"document_id": 2, "document_version_id": 12},
             {"document_id": 3, "document_version_id": 13},
         ],
-        allowed_levels=["public", "secret"],
+        current_user=Users(id=1, is_superuser=True),
     )
     assert [citation.version_id for citation in saved.citations] == [10, 12, 13]
 

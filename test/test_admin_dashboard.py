@@ -176,7 +176,8 @@ def dashboard(monkeypatch):
     with Session(engine) as session:
         _seed(session)
         caller = SimpleNamespace(
-            id=1, system_role_id=1, is_superuser=False, system_role=None
+            id=1, system_role_id=1, is_superuser=False,
+            system_role=SimpleNamespace(role_permissions=[SimpleNamespace(permission_name="documents:read_all")]),
         )
 
         async def db_override():
@@ -254,7 +255,7 @@ async def test_visibility_queue_counts_and_ingestion_status(dashboard):
         }
 
         caller.system_role = SimpleNamespace(
-            role_permissions=[SimpleNamespace(permission_name="documents:write")],
+            role_permissions=[SimpleNamespace(permission_name=grant) for grant in ("documents:read_all", "documents:write")],
         )
         review = (await client.get(PREFIX + "/review-summary")).json()
         assert review == {

@@ -39,7 +39,7 @@ from core.dependencies import get_db
 from core.security import get_current_active_user, get_user_permissions
 from tools.access.permissions import (
     archive_review_document_filters,
-    visible_document_filters,
+    readable_documents_filter,
 )
 
 
@@ -122,14 +122,14 @@ def _cited_replies(query: Select, user: Users) -> Select:
         .join(ChatMessageSources, ChatMessageSources.message_id == ChatMessages.id)
         .join(DocumentVersion, DocumentVersion.id == ChatMessageSources.document_version_id)
         .join(DocumentModel, DocumentModel.id == DocumentVersion.document_id)
-        .where(ChatMessages.sender_type == "assistant", *visible_document_filters(user))
+        .where(ChatMessages.sender_type == "assistant", readable_documents_filter(user))
     )
 
 
 @router.get("")
 async def admin_dashboard(db: DbSession, user: AdminUser) -> AdminDashboardSummary:
     periods = _comparison_periods(_reporting_now())
-    visible = visible_document_filters(user)
+    visible = readable_documents_filter(user)
     current_indexed = DocumentModel.versions.any(
         and_(DocumentVersion.is_current.is_(True), DocumentVersion.status == "indexed")
     )
@@ -138,7 +138,7 @@ async def admin_dashboard(db: DbSession, user: AdminUser) -> AdminDashboardSumma
             select(
                 func.count(DocumentModel.id).filter(current_indexed),
                 *_period_counts(DocumentModel.id, DocumentModel.created_at, periods, MANILA),
-            ).where(*visible)
+            ).where(visible)
         )
     ).one()
     active_personnel = await db.scalar(
@@ -187,7 +187,7 @@ async def activity_trend(
         (await db.execute(
             select(document_month, func.count(DocumentModel.id))
             .where(
-                *visible_document_filters(user),
+                readable_documents_filter(user),
                 _period_condition(DocumentModel.created_at, period, MANILA),
             )
             .group_by(document_month)
@@ -235,7 +235,7 @@ async def category_distribution(db: DbSession, user: AdminUser) -> list[Category
         )
         .select_from(DocumentModel)
         .join(DocumentCategory, DocumentCategory.id == DocumentModel.document_category_id)
-        .where(*visible_document_filters(user))
+        .where(readable_documents_filter(user))
         .group_by(DocumentCategory.id, DocumentCategory.name)
         .order_by(total.desc(), DocumentCategory.id)
     )
@@ -258,7 +258,10 @@ def _latest_proposal_status():
 
 @router.get("/review-summary")
 async def review_summary(db: DbSession, user: AdminUser) -> ReviewSummary:
-    review_scope = archive_review_document_filters(user, get_user_permissions(user))
+    review_scope = [
+        readable_documents_filter(user),
+        *archive_review_document_filters(user, get_user_permissions(user)),
+    ]
     pending = DocumentVersion.archive_proposal.any(
         ArchiveProposal.status == ProposalStatus.PENDING.value
     )
@@ -322,7 +325,7 @@ async def recent_ingestions(
         .join(DocumentModel, DocumentModel.id == DocumentVersion.document_id)
         .join(DocumentCategory, DocumentCategory.id == DocumentModel.document_category_id)
         .join(Users, Users.id == DocumentVersion.uploaded_by_id)
-        .where(*visible_document_filters(user))
+        .where(readable_documents_filter(user))
         .order_by(upload_time.desc().nulls_last(), DocumentVersion.id.desc())
         .limit(limit)
     )
@@ -353,7 +356,7 @@ async def classification_quality(db: DbSession, user: AdminUser) -> Classificati
         .where(
             labels.source == "human",
             labels.status == ClassificationStatus.VERIFIED.value,
-            *visible_document_filters(user),
+            readable_documents_filter(user),
         )
         .subquery()
     )
@@ -402,7 +405,7 @@ async def office_activity(db: DbSession, user: AdminUser) -> list[OfficeActivity
         .select_from(DocumentVersion)
         .join(Users, Users.id == DocumentVersion.uploaded_by_id)
         .join(DocumentModel, DocumentModel.id == DocumentVersion.document_id)
-        .where(*visible_document_filters(user))
+        .where(readable_documents_filter(user))
         .group_by(office)
     )).tuples().all())
 

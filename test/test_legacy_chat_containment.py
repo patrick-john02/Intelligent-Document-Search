@@ -69,7 +69,10 @@ async def legacy_api(postgres, monkeypatch):  # noqa: F811
             yield db
 
     app.dependency_overrides[chat_view.get_db] = get_db
-    app.dependency_overrides[chat_view.get_current_active_user] = lambda: SimpleNamespace(id=1, is_superuser=False, system_role=None)
+    app.dependency_overrides[chat_view.get_current_active_user] = lambda: SimpleNamespace(
+        id=1, is_superuser=False, system_role=None, first_name="Test", last_name="User",
+        position="staff", office="test",
+    )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test/api") as client:
         yield client, legacy_id, fresh_id, answer_id, report_id, graph, sessions
 

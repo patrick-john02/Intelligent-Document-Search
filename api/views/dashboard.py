@@ -18,7 +18,7 @@ from api.models.users import Users
 from api.schema.document_schema import RecArcDirSchema
 from core.dependencies import get_db
 from core.security import get_current_active_user
-from tools.access.permissions import clearance_filter, get_user_clearance_levels
+from tools.access.permissions import readable_documents_filter
 
 
 router = APIRouter(prefix="/dashboard", tags=["Staff Dashboard"])
@@ -70,8 +70,7 @@ class BookmarkListItem(BookmarkResponse):
 
 
 def _visible_documents(user: Users) -> ColumnElement[bool]:
-    levels = [level.lower() for level in get_user_clearance_levels(user)]
-    return DocumentModel.is_deleted.is_(False) & clearance_filter(levels)
+    return readable_documents_filter(user)
 
 
 def _owned_citations(query: Select, user: Users) -> Select:

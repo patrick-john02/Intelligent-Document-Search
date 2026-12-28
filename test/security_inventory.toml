@@ -413,3 +413,21 @@ id = "test/test_retrieval_access.py::test_target_cache_separates_users_and_grant
 kind = "db"
 covers = ["RR2", "P0.12"]
 min_cases = 1
+
+[[tests]]
+id = "test/test_retrieval_access.py::test_chat_and_dashboard_use_record_grants"
+kind = "db"
+covers = ["D23", "D25", "P0.12"]
+min_cases = 3
+
+[[tests]]
+id = "test/test_retrieval_access.py::test_chat_returned_artifacts_match_authorized_citations"
+kind = "unit"
+covers = ["D23", "P0.12"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_retrieval_access.py::test_runner_uses_uploader_principal_and_restores_context"
+kind = "unit"
+covers = ["D23", "D25", "P0.12"]
+min_cases = 1
