@@ -555,3 +555,29 @@ Keep routine reports concise.
 Do not guess missing requirements.
 
 Do not expand the implementation scope without justification.
+
+
+## Security Dependency and Merge Ordering
+
+- Every intermediate merged state must preserve existing security invariants.
+- Changes that expand effective permissions, introduce permission aliases, expose additional resources, or create new access paths must not merge before their corresponding authorization controls are implemented and verified.
+- Security-dependent changes must either be merged in dependency order or delivered atomically in the same pull request.
+- Authentication, clearance, ownership, grants, tenant isolation, and resource-level authorization must be evaluated independently where applicable.
+- Authorization regression tests must include both permitted and prohibited access scenarios.
+- A passing unit test suite does not replace required database-backed security and integration tests.
+- Skipped security-critical tests must be reported as unverified acceptance criteria.
+- If a change introduces or widens an authorization gap, block deployment and escalate.
+- A merged pull request is not automatically evidence of implementation completeness or deployment readiness.
+
+
+## Concurrent Agent Workspace Isolation
+
+- Every implementation agent must use a dedicated Git branch and worktree when concurrent development is possible.
+- Multiple agents must not perform write operations against the same working tree.
+- Read-only architecture, research, and review tasks may inspect shared workspaces.
+- Never overwrite, discard, stash, or revert changes of unknown ownership.
+- If unrelated modifications block an implementation gate, preserve the original workspace and use an authorized clean worktree.
+- Stage files by explicit path.
+- Verify the implementation baseline before modifying application code.
+- Report the active branch, worktree, and baseline in implementation handoffs.
+- Never remove another agent's worktree without explicit authorization.
