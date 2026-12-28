@@ -11,6 +11,7 @@ from sqlalchemy.orm import raiseload, selectinload
 
 from api.models.bookmark import DocumentBookMark
 from api.models.conversations import ChatMessages, ChatMessageSources, Conversation
+from core.configurations import app_settings
 from api.models.document import DocumentModel, DocumentVersion
 from api.models.enums.docs import UploadStatus, normalize_upload_status
 from api.models.users import Users
@@ -176,6 +177,9 @@ async def get_recent_citations(
     current_user: ActiveUser,
     limit: PageLimit = 10,
 ) -> list[CitationResponse]:
+    boundary = app_settings.CHAT_LEGACY_MAX_CONVERSATION_ID
+    if boundary is None:
+        return []
     utc_created_at = func.timezone(
         "UTC", ChatMessageSources.created_at, type_=DateTime(timezone=True)
     ).label("created_at")
@@ -191,6 +195,7 @@ async def get_recent_citations(
     )
     query = (
         _owned_citations(citation_columns, current_user)
+        .where(Conversation.id > boundary)
         .order_by(ChatMessageSources.created_at.desc(), ChatMessageSources.id.desc())
         .limit(limit)
     )

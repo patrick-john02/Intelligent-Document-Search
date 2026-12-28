@@ -40,6 +40,7 @@ from api.schema.chat_schema import (
 from api.models.enums.conv import TaskType
 
 from api.models.users import Users
+from core.configurations import app_settings
 from core.dependencies import get_db, SessionLocal
 from core.security import get_current_active_user
 
@@ -50,6 +51,34 @@ from agents.graph import app as agent_app
 logger=logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat", tags=["Chat App"])
+
+
+RESTRICTED_TITLE = "Restricted conversation"
+RESTRICTED_MESSAGE = "This message is restricted following a security update."
+RESTRICTED_REPORT_TITLE = "Restricted report"
+RESTRICTED_CONVERSATION_DETAIL = (
+    "This conversation is restricted following a security update. Start a new conversation to continue."
+)
+
+
+def is_legacy_conversation(conversation_id: int) -> bool:
+    boundary = app_settings.CHAT_LEGACY_MAX_CONVERSATION_ID
+    return boundary is None or conversation_id <= boundary
+
+
+def _require_writable_conversation(conversation_id: int) -> None:
+    if is_legacy_conversation(conversation_id):
+        raise HTTPException(status_code=409, detail=RESTRICTED_CONVERSATION_DETAIL)
+
+
+def _restricted_messages(messages: Sequence[ChatMessages]) -> list[ChatMessagesResponse]:
+    return [
+        ChatMessagesResponse(
+            id=message.id, sender_type=message.sender_type, content=RESTRICTED_MESSAGE,
+            task_type=message.task_type, created_at=message.created_at,
+        )
+        for message in messages
+    ]
 
 
 @router.get("/mentionable-documents", status_code=status.HTTP_200_OK, response_model=list[MentionableDocumentOut])
@@ -121,7 +150,14 @@ async def conversation_lists(
     ).order_by(Conversation.created_at.desc(), Conversation.id.desc())
 
     result = await db.execute(query)
-    return result.scalars().all()
+    responses = []
+    for conversation in result.scalars():
+        response = ConversationsResponse.model_validate(conversation)
+        if is_legacy_conversation(conversation.id):
+            response.title = RESTRICTED_TITLE
+            response.is_restricted = True
+        responses.append(response)
+    return responses
 
 
 
@@ -190,6 +226,8 @@ async def view_chats(
         .order_by(ChatMessages.created_at.asc(), ChatMessages.id.asc())
     )
     messages = (await db.scalars(query)).all()
+    if is_legacy_conversation(conversation_id):
+        return _restricted_messages(messages)
     return await _messages_with_citations(db, messages, get_user_clearance_levels(current_user))
 
 
@@ -212,9 +250,16 @@ async def list_conversation_messages(
     rows = (await db.scalars(query.order_by(ChatMessages.id.desc()).limit(limit + 1))).all()
     has_more = len(rows) > limit
     page = rows[:limit]
+    legacy = is_legacy_conversation(conversation_id)
+    items = (
+        _restricted_messages(page[::-1])
+        if legacy
+        else await _messages_with_citations(db, page[::-1], get_user_clearance_levels(current_user))
+    )
     return PaginatedChatMessagesResponse(
-        items=await _messages_with_citations(db, page[::-1], get_user_clearance_levels(current_user)),
+        items=items,
         has_more=has_more,
+        is_restricted=legacy,
         next_cursor=page[-1].id if has_more else None,
     )
 
@@ -416,6 +461,20 @@ async def _prepare_turn(payload:ChatSchema, db:AsyncSession, current_user:Users)
     allowed_levels = [lvl.lower() for lvl in get_user_clearance_levels(current_user)]
     attachment_ids = list(dict.fromkeys(payload.attachment_ids or []))
 
+    if payload.conversation_id is not None:
+        conversation = (await db.execute(
+            select(Conversation).where(
+                Conversation.id == payload.conversation_id,
+                Conversation.user_id == current_user.id,
+            )
+        )).scalar_one_or_none()
+        if not conversation:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Conversation not found"
+            )
+        _require_writable_conversation(conversation.id)
+
     if attachment_ids:
         found=(await db.execute(
             select(DocumentModel.id).where(
@@ -430,25 +489,16 @@ async def _prepare_turn(payload:ChatSchema, db:AsyncSession, current_user:Users)
                    detail="One or more attachments were not found."
                )
 
-    if payload.conversation_id:
-        conversation = (await db.execute(
-            select(Conversation).where(
-                Conversation.id == payload.conversation_id,
-                Conversation.user_id == current_user.id,
-            )
-        )).scalar_one_or_none()
-        if not conversation:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Conversation not found"
-            )
-    else:
+    if payload.conversation_id is None:
         conversation = Conversation(
             title=payload.title or (payload.content[:30] + "..."),
             user_id=current_user.id,
             created_at=datetime.now(timezone.utc).replace(tzinfo=None),
         )
         db.add(conversation)
+        await db.flush()
+        if app_settings.CHAT_LEGACY_MAX_CONVERSATION_ID is not None:
+            _require_writable_conversation(conversation.id)
         await db.commit()
         await db.refresh(conversation)
 
@@ -807,6 +857,7 @@ async def update_conversation(
             detail="Conversation not Found"
         )
         
+    _require_writable_conversation(update_conv.id)
     update_conv.title = payload.title
 
     await db.commit()
@@ -838,6 +889,7 @@ async def delete_conversation(
             detail="Conversation Not Found"
         )
         
+    _require_writable_conversation(delete_conv.id)
     await db.delete(delete_conv)
     await db.commit()
     
@@ -872,6 +924,7 @@ async def users_feedback(
             detail ="Message not found bor access denied"
         )
 
+    _require_writable_conversation(feedback.conversation_id)
     if payload.user_rating is not None:
         feedback.user_rating = payload.user_rating
     if payload.is_helpful is not None:
@@ -904,6 +957,7 @@ async def create_generated_report(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Conversation not found"
         )
+    _require_writable_conversation(conversation.id)
     new_report = GeneratedReports(
         title=payload.title,
         report_type=payload.report_type,
@@ -945,4 +999,14 @@ async def generated_reports(
     ).order_by(GeneratedReports.id.desc())
     
     result = await db.execute(query)
-    return result.scalars().all()
+    reports = result.scalars().all()
+    if not is_legacy_conversation(conversation_id):
+        return reports
+
+    return [
+        ReportResponseSchema.model_validate(report).model_copy(update={
+            "title": RESTRICTED_REPORT_TITLE,
+            "report_content": RESTRICTED_MESSAGE,
+        })
+        for report in reports
+    ]

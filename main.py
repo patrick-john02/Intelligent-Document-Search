@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import FastAPI
 from fastapi_pagination import add_pagination
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,6 +28,8 @@ from api.views.admin import (
 
 @asynccontextmanager
 async def lifespan(app:FastAPI):
+    if app_settings.CHAT_LEGACY_MAX_CONVERSATION_ID is None:
+        logging.getLogger(__name__).error("CHAT_LEGACY_MAX_CONVERSATION_ID is unset. Conversation history is restricted.")
     await init_checkpointer()
     yield
     await close_checkpointer()

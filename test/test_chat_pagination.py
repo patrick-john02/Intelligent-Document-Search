@@ -44,8 +44,11 @@ def anyio_backend() -> str:
 
 
 @pytest.fixture
-async def chat_client() -> AsyncIterator[tuple[AsyncClient, Session]]:
+async def chat_client(monkeypatch) -> AsyncIterator[tuple[AsyncClient, Session]]:
     from api.views.chat_view import router
+    from core.configurations import app_settings
+
+    monkeypatch.setattr(app_settings, "CHAT_LEGACY_MAX_CONVERSATION_ID", 0)
 
     engine = create_engine("sqlite://")
     created_at = datetime(2026, 1, 1)

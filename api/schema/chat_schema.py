@@ -29,6 +29,7 @@ class PaginatedChatMessagesResponse(BaseModel):
     items: list[ChatMessagesResponse]
     has_more: bool
     next_cursor: int | None
+    is_restricted: bool = False
 
 
 class ConversationsResponse(BaseModel):
