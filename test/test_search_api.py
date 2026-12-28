@@ -19,7 +19,7 @@ from api.models.base import Base
 from api.views import search
 
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.security_db]
 PREFIX = "/api/search"
 NOW = datetime(2026, 11, 2, 9, 15)
 QUERY = "municipal penalties"

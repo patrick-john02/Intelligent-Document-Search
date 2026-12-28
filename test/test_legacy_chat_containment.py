@@ -14,7 +14,7 @@ from core.configurations import app_settings
 from test.test_search_api import postgres  # noqa: F401
 
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.security_db]
 STAMP = datetime(2026, 1, 1)
 
 

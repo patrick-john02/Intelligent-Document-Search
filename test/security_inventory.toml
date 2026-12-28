@@ -1,0 +1,349 @@
+# Mandatory test functions and minimum executed cases for the Phase 0 merge gate.
+
+[[tests]]
+id = "test/test_search_api.py::test_visibility_applies_to_results_facets_and_passages"
+kind = "db"
+covers = ["D23", "P0.1", "P0.11"]
+min_cases = 6
+
+[[tests]]
+id = "test/test_search_api.py::test_ranked_matches_result_fields_and_self_excluding_facets"
+kind = "db"
+covers = ["D23", "P0.1", "P0.11"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_search_api.py::test_search_excerpts_highlight_cleaned_text_and_share_passage_metadata"
+kind = "db"
+covers = ["D23", "P0.1", "P0.11"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_search_api.py::test_query_edge_cases_filters_and_pagination"
+kind = "db"
+covers = ["D23", "P0.1", "P0.11"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_search_api.py::test_saved_search_crud_ownership_and_legacy_rows"
+kind = "db"
+covers = ["D23", "P0.1", "P0.11"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_search_api.py::test_saved_search_cap_is_safe_for_concurrent_creates"
+kind = "db"
+covers = ["D23", "P0.1", "P0.11"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_search_api.py::test_saved_search_migration_handles_duplicates_and_name_collisions"
+kind = "db"
+covers = ["D23", "P0.1", "P0.11"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_document_views.py::test_authorized_metadata_update"
+kind = "unit"
+covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
+min_cases = 2
+
+[[tests]]
+id = "test/test_document_views.py::test_unchanged_clearance_is_no_op"
+kind = "unit"
+covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_document_views.py::test_invalid_metadata_is_rejected_before_mutation"
+kind = "unit"
+covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
+min_cases = 4
+
+[[tests]]
+id = "test/test_document_views.py::test_clearance_change_rejects_entire_request"
+kind = "unit"
+covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
+min_cases = 6
+
+[[tests]]
+id = "test/test_document_views.py::test_mutation_requires_clearance_and_ownership_or_grant"
+kind = "unit"
+covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
+min_cases = 14
+
+[[tests]]
+id = "test/test_document_views.py::test_metadata_persistence"
+kind = "db"
+covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
+min_cases = 4
+
+[[tests]]
+id = "test/test_document_views.py::test_document_reads_use_clearance_and_grants"
+kind = "db"
+covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
+min_cases = 5
+
+[[tests]]
+id = "test/test_document_views.py::test_download_applies_read_policy"
+kind = "db"
+covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
+min_cases = 5
+
+[[tests]]
+id = "test/test_document_views.py::test_vault_listing_and_restore_use_distinct_grants"
+kind = "db"
+covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
+min_cases = 4
+
+[[tests]]
+id = "test/test_document_views.py::test_restore_own_record_ignores_title"
+kind = "db"
+covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
+min_cases = 2
+
+[[tests]]
+id = "test/test_document_views.py::test_classification_requires_visibility_and_mutation_rights"
+kind = "db"
+covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
+min_cases = 5
+
+[[tests]]
+id = "test/test_document_views.py::test_category_mutations_require_permission"
+kind = "db"
+covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
+min_cases = 3
+
+[[tests]]
+id = "test/test_document_views.py::test_category_delete_conflict_and_empty_204"
+kind = "db"
+covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_document_views.py::test_document_versions_do_not_expose_server_paths"
+kind = "db"
+covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_access_filter_parity.py::test_sql_and_orm_authorize_same_records"
+kind = "db"
+covers = ["P0.1"]
+min_cases = 5
+
+[[tests]]
+id = "test/test_legacy_chat_containment.py::test_legacy_reads_mask_titles_messages_reports_and_citations"
+kind = "db"
+covers = ["D26", "P0.13"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_legacy_chat_containment.py::test_legacy_write_routes_reject_before_mutation_and_graph"
+kind = "db"
+covers = ["D26", "P0.13"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_legacy_chat_containment.py::test_new_thread_and_unset_boundary"
+kind = "db"
+covers = ["D26", "P0.13"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_archive_proposal_containment.py::test_proposal_read_routes_project_only_authorized_data"
+kind = "db"
+covers = ["D27", "P0.14"]
+min_cases = 2
+
+[[tests]]
+id = "test/test_mcp_contract.py::test_contract_types_and_permissions"
+kind = "db"
+covers = ["D24", "P0.12"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_mcp_contract.py::test_reader_denied_even_in_writable_transaction"
+kind = "db"
+covers = ["D24", "P0.12"]
+min_cases = 6
+
+[[tests]]
+id = "test/test_mcp_contract.py::test_synthetic_contract_rows"
+kind = "db"
+covers = ["D24", "P0.12"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_document_permissions.py::test_wildcard_does_not_grant_records_permissions"
+kind = "unit"
+covers = ["D25", "P0.1", "P0.7"]
+min_cases = 9
+
+[[tests]]
+id = "test/test_document_permissions.py::test_wildcard_grants_technical_permission"
+kind = "unit"
+covers = ["D25", "P0.1", "P0.7"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_document_permissions.py::test_write_aliases"
+kind = "unit"
+covers = ["D25", "P0.1", "P0.7"]
+min_cases = 4
+
+[[tests]]
+id = "test/test_document_permissions.py::test_superuser_principal_preserves_ceiling_but_requires_explicit_grants"
+kind = "unit"
+covers = ["D25", "P0.1", "P0.7"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_document_permissions.py::test_clearance_rank"
+kind = "unit"
+covers = ["D25", "P0.1", "P0.7"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_document_permissions.py::test_document_mutation_requires_clearance_and_owner_or_writer"
+kind = "unit"
+covers = ["D25", "P0.1", "P0.7"]
+min_cases = 4
+
+[[tests]]
+id = "test/test_document_permissions.py::test_clearance_changes_are_frozen"
+kind = "unit"
+covers = ["D25", "P0.1", "P0.7"]
+min_cases = 60
+
+[[tests]]
+id = "test/test_document_permissions.py::test_unchanged_clearance_is_allowed"
+kind = "unit"
+covers = ["D25", "P0.1", "P0.7"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_document_permissions.py::test_unset_principal_filter_denies_access"
+kind = "unit"
+covers = ["D25", "P0.1", "P0.7"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_document_permissions.py::test_read_all_filter_retains_clearance_predicate"
+kind = "unit"
+covers = ["D25", "P0.1", "P0.7"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_file_storage.py::test_display_name_is_safe"
+kind = "unit"
+covers = ["P0.2", "P0.11"]
+min_cases = 4
+
+[[tests]]
+id = "test/test_file_storage.py::test_saved_uploads_have_distinct_paths_and_expected_hash"
+kind = "unit"
+covers = ["P0.2", "P0.11"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_file_storage.py::test_oversized_upload_cleans_partial_file"
+kind = "unit"
+covers = ["P0.2", "P0.11"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_file_storage.py::test_upload_limit_checks_length_before_handler"
+kind = "unit"
+covers = ["P0.2", "P0.11"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_security_gate.py::test_missing_database_stops_before_collection"
+kind = "unit"
+covers = ["R2a"]
+min_cases = 2
+
+[[tests]]
+id = "test/test_security_gate.py::test_mandatory_skip_fails"
+kind = "unit"
+covers = ["R2a"]
+min_cases = 2
+
+[[tests]]
+id = "test/test_security_gate.py::test_missing_inventory_function_fails"
+kind = "unit"
+covers = ["R2a"]
+min_cases = 2
+
+[[tests]]
+id = "test/test_security_gate.py::test_deselection_fails"
+kind = "unit"
+covers = ["R2a"]
+min_cases = 3
+
+[[tests]]
+id = "test/test_security_gate.py::test_fewer_cases_than_inventory_fails"
+kind = "unit"
+covers = ["R2a"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_security_gate.py::test_xfail_and_xpass_fail"
+kind = "unit"
+covers = ["R2a"]
+min_cases = 2
+
+[[tests]]
+id = "test/test_security_gate.py::test_marked_test_missing_from_inventory_fails"
+kind = "unit"
+covers = ["R2a"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_security_gate.py::test_optional_skip_is_reported_and_allowed"
+kind = "unit"
+covers = ["R2a"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_security_gate.py::test_local_database_skip_is_allowed"
+kind = "unit"
+covers = ["R2a"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_security_gate.py::test_report_records_ordinary_failure"
+kind = "unit"
+covers = ["R2a"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_search_schema.py::test_permission_aliases"
+kind = "unit"
+covers = ["D25", "P0.1"]
+min_cases = 7
+
+[[tests]]
+id = "test/test_search_schema.py::test_wildcard_denies_record_read_grants"
+kind = "unit"
+covers = ["D25", "P0.1"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_search_schema.py::test_search_statements_compile_for_postgres"
+kind = "unit"
+covers = ["D25", "P0.1"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_search_schema.py::test_search_requires_authentication"
+kind = "unit"
+covers = ["D25", "P0.1"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_chat_pagination.py::test_conversation_list_reports_restricted_state"
+kind = "unit"
+covers = ["D26", "P0.13"]
+min_cases = 1

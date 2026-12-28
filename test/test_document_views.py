@@ -174,6 +174,7 @@ async def document_api(postgres):  # noqa: F811
         ({"title": "Updated", "document_category_id": 999}, 422),
     ],
 )
+@pytest.mark.security_db
 async def test_metadata_persistence(document_api, payload, status):
     client, _, sessions = document_api
     response = await client.patch(f"{PREFIX}/2/update", json=payload)
@@ -195,6 +196,7 @@ async def test_metadata_persistence(document_api, payload, status):
         ((), True, {2, 4, 7, 8}),
     ],
 )
+@pytest.mark.security_db
 async def test_document_reads_use_clearance_and_grants(document_api, grants, superuser, expected):
     client, user, _ = document_api
     caller = make_user(*grants, superuser=superuser)
@@ -214,6 +216,7 @@ async def test_document_reads_use_clearance_and_grants(document_api, grants, sup
     ("documents:read_all", 41, 404),
     ("documents:read_all", 61, 404),
 ])
+@pytest.mark.security_db
 async def test_download_applies_read_policy(document_api, grant, version_id, expected, tmp_path):
     from api.models.document import DocumentVersion
 
@@ -240,6 +243,7 @@ async def test_download_applies_read_policy(document_api, grant, version_id, exp
         (("document.write", "documents:read_all"), {1, 2, 6}, 200),
     ],
 )
+@pytest.mark.security_db
 async def test_vault_listing_and_restore_use_distinct_grants(document_api, grants, listed, restore_status):
     from sqlalchemy import update
 
@@ -262,6 +266,7 @@ async def test_vault_listing_and_restore_use_distinct_grants(document_api, grant
 
 
 @pytest.mark.parametrize("params", [{}, {"title": "ignored"}])
+@pytest.mark.security_db
 async def test_restore_own_record_ignores_title(document_api, params):
     client, _, sessions = document_api
     response = await client.post(f"{PREFIX}/6/deleted-records", params=params)
@@ -281,6 +286,7 @@ async def test_restore_own_record_ignores_title(document_api, params):
     (41, ("documents:read_all", "documents:write"), 404),
     (61, (), 404),
 ])
+@pytest.mark.security_db
 async def test_classification_requires_visibility_and_mutation_rights(
     document_api, version_id, grants, expected, monkeypatch,
 ):
@@ -304,6 +310,7 @@ async def test_classification_requires_visibility_and_mutation_rights(
 
 
 @pytest.mark.parametrize("path,method", [("/create", "POST"), ("/1/update", "PATCH"), ("/1/delete", "PATCH")])
+@pytest.mark.security_db
 async def test_category_mutations_require_permission(document_api, path, method):
     client, user, _ = document_api
     user.is_superuser = True
@@ -311,6 +318,7 @@ async def test_category_mutations_require_permission(document_api, path, method)
     assert response.status_code == 403
 
 
+@pytest.mark.security_db
 async def test_category_delete_conflict_and_empty_204(document_api):
     client, user, _ = document_api
     user.system_role = make_user("categories:write").system_role
@@ -323,6 +331,7 @@ async def test_category_delete_conflict_and_empty_204(document_api):
     assert response.content == b""
 
 
+@pytest.mark.security_db
 async def test_document_versions_do_not_expose_server_paths(document_api):
     client, _, _ = document_api
     response = await client.get(f"{PREFIX}/2")

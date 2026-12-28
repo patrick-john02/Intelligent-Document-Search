@@ -13,6 +13,7 @@ def anyio_backend():
     return "asyncio"
 
 
+@pytest.mark.security_db
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "user,expected",

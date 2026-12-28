@@ -11,7 +11,7 @@ from api.views import archive_review_views
 from test.test_search_api import postgres  # noqa: F401
 
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.security_db]
 
 
 @pytest.fixture
