@@ -1,0 +1,184 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from api.models.document import DocumentModel
+from api.models.enums.docs import ClearanceLevel
+from api.views import document_views
+from test.test_search_api import postgres  # noqa: F401
+
+
+pytestmark = pytest.mark.anyio
+PREFIX = "/api/documents"
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+def make_user(*grants, user_id=1, superuser=False):
+    return SimpleNamespace(
+        id=user_id,
+        is_superuser=superuser,
+        system_role=SimpleNamespace(
+            role_permissions=[SimpleNamespace(permission_name=grant) for grant in grants],
+        ),
+    )
+
+
+@pytest.fixture
+def mutation_client():
+    app = FastAPI()
+    app.include_router(document_views.router, prefix="/api")
+
+    def client_for(user, document):
+        # Exercise routing, validation, policy, and the pre-commit state using a session double.
+        db = AsyncMock()
+        db.execute.return_value = SimpleNamespace(scalar_one_or_none=lambda: document)
+        db.get.return_value = None
+        app.dependency_overrides[document_views.get_db] = lambda: db
+        app.dependency_overrides[document_views.get_current_active_user] = lambda: user
+        return AsyncClient(transport=ASGITransport(app=app), base_url="http://test"), db
+
+    return client_for
+
+
+@pytest.fixture
+def document():
+    return DocumentModel(
+        id=2, title="Original", department_order="REF-2", physical_shelf_location="A",
+        created_by_id=1, clearance_level=ClearanceLevel.INTERNAL, document_category_id=2,
+        is_deleted=False,
+    )
+
+
+@pytest.mark.parametrize("grants,user_id", [((), 1), (("document.write",), 2)])
+async def test_authorized_metadata_update(mutation_client, document, grants, user_id):
+    client, db = mutation_client(make_user(*grants, user_id=user_id), document)
+    async with client:
+        response = await client.patch(f"{PREFIX}/2/update", json={"title": "Updated"})
+    assert response.status_code == 200
+    assert document.title == "Updated"
+    assert document.clearance_level == ClearanceLevel.INTERNAL
+    db.commit.assert_awaited_once()
+
+
+async def test_unchanged_clearance_is_no_op(mutation_client, document):
+    client, db = mutation_client(make_user(), document)
+    async with client:
+        response = await client.patch(f"{PREFIX}/2/update", json={"clearance_level": "internal"})
+    assert response.status_code == 200
+    assert document.updated_at is None
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"clearance_level": None},
+        {"document_category_id": 999},
+        {"document_status_id": 999},
+        {"document_category_id": None},
+    ],
+)
+async def test_invalid_metadata_is_rejected_before_mutation(mutation_client, document, payload):
+    client, db = mutation_client(make_user(), document)
+    async with client:
+        response = await client.patch(f"{PREFIX}/2/update", json={"title": "Updated", **payload})
+    assert response.status_code == 422
+    assert document.title == "Original"
+    assert document.document_category_id == 2
+    assert document.document_status_id is None
+    assert document.clearance_level == ClearanceLevel.INTERNAL
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("user", [make_user(), make_user("documents:write", user_id=2), make_user(superuser=True)])
+@pytest.mark.parametrize("target", ["public", "confidential"])
+async def test_clearance_change_rejects_entire_request(mutation_client, document, user, target, caplog):
+    client, db = mutation_client(user, document)
+    async with client:
+        response = await client.patch(f"{PREFIX}/2/update", json={"title": "Updated", "clearance_level": target})
+    assert response.status_code == 403
+    assert document.title == "Original"
+    assert document.clearance_level == ClearanceLevel.INTERNAL
+    assert document.updated_at is None
+    db.commit.assert_not_awaited()
+    record, = [
+        record for record in caplog.records
+        if record.getMessage() == "Document clearance change refused"
+    ]
+    assert (record.user_id, record.document_id, record.existing_clearance, record.requested_clearance) == (
+        user.id, 2, "internal", target,
+    )
+
+
+@pytest.mark.parametrize("operation", ["update", "delete"])
+@pytest.mark.parametrize(
+    "user,level",
+    [
+        (make_user(user_id=2), ClearanceLevel.INTERNAL),
+        (make_user(superuser=True, user_id=2), ClearanceLevel.INTERNAL),
+        (make_user(), ClearanceLevel.CONFIDENTIAL),
+        (make_user("documents:write", user_id=2), ClearanceLevel.CONFIDENTIAL),
+        (make_user("document:write", user_id=2), ClearanceLevel.CONFIDENTIAL),
+        (make_user("documents.write", user_id=2), ClearanceLevel.CONFIDENTIAL),
+        (make_user("document.write", user_id=2), ClearanceLevel.CONFIDENTIAL),
+    ],
+)
+async def test_mutation_requires_clearance_and_ownership_or_grant(mutation_client, document, operation, user, level):
+    document.clearance_level = level
+    client, db = mutation_client(user, document)
+    async with client:
+        if operation == "update":
+            response = await client.patch(f"{PREFIX}/2/update", json={"title": "Updated"})
+        else:
+            response = await client.delete(f"{PREFIX}/2/delete")
+    assert response.status_code == 403
+    assert document.title == "Original"
+    assert document.clearance_level == level
+    assert not document.is_deleted
+    db.commit.assert_not_awaited()
+
+
+@pytest.fixture
+async def document_api(postgres):  # noqa: F811
+    app = FastAPI()
+    app.include_router(document_views.router, prefix="/api")
+    sessions = async_sessionmaker(postgres)
+    user = make_user()
+
+    async def get_db():
+        async with sessions() as db:
+            yield db
+
+    app.dependency_overrides[document_views.get_db] = get_db
+    app.dependency_overrides[document_views.get_current_active_user] = lambda: user
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        yield client, user, sessions
+
+
+@pytest.mark.parametrize(
+    "payload,status",
+    [
+        ({"title": "Updated"}, 200),
+        ({"title": "Updated", "clearance_level": "public"}, 403),
+        ({"title": "Updated", "clearance_level": None}, 422),
+        ({"title": "Updated", "document_category_id": 999}, 422),
+    ],
+)
+async def test_metadata_persistence(document_api, payload, status):
+    client, _, sessions = document_api
+    response = await client.patch(f"{PREFIX}/2/update", json=payload)
+    assert response.status_code == status
+    async with sessions() as db:
+        row = (await db.execute(select(DocumentModel).where(DocumentModel.id == 2))).scalar_one()
+        assert row.title == ("Updated" if status == 200 else "Archive")
+        assert row.clearance_level == ClearanceLevel.INTERNAL
+        assert row.document_category_id == 2

@@ -6,7 +6,8 @@ from fastapi import (
 from pydantic import BaseModel
 from rag.classification.store import confirm_classification
 from tools.access.permissions import (
-    READ_ALL_DOCUMENTS, WRITE_DOCUMENTS, has_permission, visible_document_filters,
+    READ_ALL_DOCUMENTS, WRITE_DOCUMENTS, authorize_clearance_change, can_manage_document,
+    has_permission, visible_document_filters,
 )
 from rag.pipeline import reindex_from_checkpoint
 from fastapi_pagination import Page, add_pagination, paginate
@@ -27,7 +28,7 @@ import os
 
 #models
 from api.models.document import (
-    DocumentModel, DocumentVersion, DocumentTagAssignments, DocumentCategory
+    DocumentModel, DocumentVersion, DocumentTagAssignments, DocumentCategory, DocumentStatus
 )
 from api.models.enums.docs import ClearanceLevel
 from api.models.users import Users
@@ -230,41 +231,47 @@ async def update_document(
     current_user: Users = Depends(get_current_active_user)
 ):
 
-    permission = get_user_permissions(current_user)
-
     query = select(DocumentModel).where(
         DocumentModel.id == document_id,
         DocumentModel.is_deleted.is_(False),
-    ).options(selectinload(DocumentModel.versions))
+    )
+    document = (await db.execute(query)).scalar_one_or_none()
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if not can_manage_document(current_user, document):
+        raise HTTPException(status_code=403, detail="You do not have permission to update this document")
 
-    result = await db.execute(query)
-    document = result.scalar_one_or_none()
+    if "clearance_level" in payload.model_fields_set:
+        if payload.clearance_level is None:
+            raise HTTPException(status_code=422, detail="clearance_level cannot be null")
+        authorize_clearance_change(current_user, document, payload.clearance_level)
 
-    if not document:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document Not Found!!")
+    changes = payload.model_dump(exclude_unset=True, exclude={"clearance_level"})
+    if not changes:
+        return document
 
-    is_admin = has_permission(permission, WRITE_DOCUMENTS)
-    is_owner = document.created_by_id == current_user.id
+    for field, model in (
+        ("document_category_id", DocumentCategory),
+        ("document_status_id", DocumentStatus),
+    ):
+        if field not in changes:
+            continue
+        reference_id = changes[field]
+        if reference_id is None and field == "document_status_id":
+            continue
+        if reference_id is None or await db.get(model, reference_id) is None:
+            raise HTTPException(status_code=422, detail=f"Invalid {field}")
 
+    for field in ("title", "department_order", "physical_shelf_location"):
+        if field in changes and changes[field] is None:
+            raise HTTPException(status_code=422, detail=f"{field} cannot be null")
 
-    if not (is_admin or is_owner):
-        raise HTTPException( 
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to update this document"
-        )
-
-
-    update_date = payload.model_dump(exclude_unset=True) #  this will exclude fields send in JSON
-
-
-    for field, value in update_date.items():
+    for field, value in changes.items():
         setattr(document, field, value)
-
     document.updated_at = datetime.now(manila_tz).replace(tzinfo=None)
 
     await db.commit()
     await db.refresh(document)
-
     return document
 
 #Human review endpoint (Alon can call the same function)
@@ -290,26 +297,15 @@ async def delete_document(
     db:AsyncSession=Depends(get_db),
     current_user: Users=Depends(get_current_active_user),
 ):
-    permission = get_user_permissions(current_user)
-
     query = select(DocumentModel).where(
         DocumentModel.id == document_id,
-        DocumentModel.is_deleted.is_(False)
-    ).options(selectinload(DocumentModel.versions))
-
-    results = await db.execute(query)
-    doc = results.scalar_one_or_none()
-
-    if not doc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found or already deleted")
-    
-
-    is_admin = has_permission(permission, WRITE_DOCUMENTS)
-    is_owner = doc.created_by_id == current_user.id
-
-    if not(is_admin or is_owner):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to delete this document only owner")
-
+        DocumentModel.is_deleted.is_(False),
+    )
+    doc = (await db.execute(query)).scalar_one_or_none()
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found or already deleted")
+    if not can_manage_document(current_user, doc):
+        raise HTTPException(status_code=403, detail="You do not have permission to delete this document")
 
     doc.is_deleted = True
     doc.updated_at = datetime.now(manila_tz).replace(tzinfo=None)
