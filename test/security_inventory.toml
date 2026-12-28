@@ -347,3 +347,21 @@ id = "test/test_chat_pagination.py::test_conversation_list_reports_restricted_st
 kind = "unit"
 covers = ["D26", "P0.13"]
 min_cases = 1
+
+[[tests]]
+id = "test/test_archive_proposal_containment.py::test_accept_uses_sanitized_values_and_preserves_proposal"
+kind = "db"
+covers = ["D27", "P0.14"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_archive_proposal_containment.py::test_proposal_projection_keeps_only_approved_fields"
+kind = "unit"
+covers = ["D27", "P0.14"]
+min_cases = 2
+
+[[tests]]
+id = "test/test_archive_proposal_containment.py::test_malformed_proposal_fails_closed"
+kind = "unit"
+covers = ["D27", "P0.14"]
+min_cases = 1

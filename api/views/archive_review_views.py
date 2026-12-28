@@ -1,3 +1,7 @@
+from copy import deepcopy
+from math import isfinite
+import re
+
 from fastapi import(
     HTTPException, status, APIRouter, Depends, Query
 )
@@ -11,7 +15,7 @@ from datetime import datetime, date
 from api.models.users import Users
 from core.dependencies import get_db
 from core.security import get_current_active_user, get_user_permissions, get_user
-from tools.access.permissions import archive_review_document_filters
+from tools.access.permissions import archive_review_document_filters, readable_documents_filter
 from api.models.enums.docs import ProposalStatus
 from celery import chain
 from rag.classification.labels import DOC_TYPES
@@ -66,10 +70,121 @@ def _with_year(existing: date | None, year: int) -> date:
         return date(year, 1, 1)
 
 
-def _to_response(proposal: ArchiveProposalRow) -> ArchiveProposalResponse:
-    """Build the response by hand: `current` lives two relationships away
-    (proposal -> version -> document) and the year needs converting, so from_attributes can't do it.
-    Needs document_version + document loaded (selectinload) before calling."""
+_PRIMARY_TEXT_FIELDS = ("title", "summary", "document_type_reason", "department_order", "suggested_new_type")
+_MATCH_TYPES = ("EXACT_HASH", "MINHASH_JACCARD", "TOKEN_DISTANCE", "SEMANTIC_SIMILARITY")
+_LABEL_PATTERN = "|".join(re.escape(label) for label in DOC_TYPES)
+_PROBABILITY_PATTERN = r"(?:0\.[0-9]{2}|1\.00)"
+_SAFE_ISSUES = (
+    re.compile(r"No extracted text found for this document\."),
+    re.compile(rf"Low OCR quality \({_PROBABILITY_PATTERN} < 0\.80\)\."),
+    re.compile(r"Check skipped: (?:exact/near-identical duplicate check|semantic duplicate check \(embedding service unavailable\))\."),
+    re.compile(rf"Alon proposed '(?:{_LABEL_PATTERN})' while ML classifier predicted "
+               rf"'(?:{_LABEL_PATTERN})' \({_PROBABILITY_PATTERN}\)\."),
+)
+
+
+def _duplicate_entries(raw: object) -> list:
+    return raw.get("duplicates", []) if isinstance(raw, dict) and isinstance(raw.get("duplicates"), list) else []
+
+
+def _reference_id(entry: object) -> int | None:
+    document_id = entry.get("document_id") if isinstance(entry, dict) else None
+    if type(document_id) is int and 0 < document_id <= 2_147_483_647:
+        return document_id
+    return None
+
+
+async def _authorized_titles(
+    db: AsyncSession, viewer: Users, rows: list[ArchiveProposalRow],
+) -> dict[int, str]:
+    ids = {
+        document_id
+        for row in rows
+        for entry in _duplicate_entries(row.proposal)
+        if (document_id := _reference_id(entry)) is not None
+    }
+    if not ids:
+        return {}
+    result = await db.execute(
+        select(DocumentModel.id, DocumentModel.title)
+        .where(DocumentModel.id.in_(ids), readable_documents_filter(viewer))
+    )
+    return dict(result.tuples().all())
+
+
+def _probability(value: object) -> float | None:
+    if type(value) not in (int, float) or (type(value) is float and not isfinite(value)):
+        return None
+    return float(min(1, max(0, value)))
+
+
+def _sanitize_proposal(
+    row: ArchiveProposalRow, authorized_titles: dict[int, str],
+) -> tuple[dict | None, bool]:
+    raw = deepcopy(row.proposal)
+    if not isinstance(raw, dict):
+        return None, True
+
+    fast_path = row.model_name == "ml-fast-path"
+    safe = {
+        field: raw[field] if fast_path and isinstance(raw.get(field), str) else None
+        for field in _PRIMARY_TEXT_FIELDS
+    }
+    year = raw.get("series_year")
+    key_fields = raw.get("key_fields")
+    safe.update({
+        "series_year": year if fast_path and type(year) is int and 1 <= year <= 9999 else None,
+        "key_fields": [
+            {"name": field["name"], "value": field["value"],
+             "page": field["page"] if type(field.get("page")) is int else None}
+            for field in key_fields
+            if isinstance(field, dict) and isinstance(field.get("name"), str)
+            and isinstance(field.get("value"), str)
+        ] if fast_path and isinstance(key_fields, list) else [],
+        "suggested_shelf_location": None,
+        "shelf_location_reason": None,
+    })
+
+    label = raw.get("document_type")
+    agreement = raw.get("agrees_with_classifier")
+    safe["document_type"] = label if label in DOC_TYPES else None
+    safe["document_type_confidence"] = _probability(raw.get("document_type_confidence"))
+    safe["agrees_with_classifier"] = agreement if type(agreement) is bool else None
+
+    duplicates = []
+    for entry in _duplicate_entries(raw):
+        document_id = _reference_id(entry)
+        if document_id not in authorized_titles:
+            continue
+        similarity = _probability(entry.get("similarity"))
+        match_type = entry.get("match_type")
+        if match_type not in _MATCH_TYPES or similarity is None:
+            continue
+        duplicates.append({
+            "document_id": document_id, "title": authorized_titles[document_id],
+            "match_type": match_type, "similarity": similarity,
+        })
+    safe["duplicates"] = duplicates
+    issues = raw.get("issues")
+    safe["issues"] = [
+        issue for issue in issues
+        if isinstance(issue, str) and any(pattern.fullmatch(issue) for pattern in _SAFE_ISSUES)
+    ] if isinstance(issues, list) else []
+    if duplicates:
+        safe["issues"].append(f"Possible duplicate(s) detected ({len(duplicates)} match(es)).")
+    suppressed = any(
+        key != "needs_human_review" and (key not in safe or safe[key] != value)
+        for key, value in raw.items()
+    )
+    needs_review = row.needs_human_review or raw.get("needs_human_review") is True or suppressed
+    safe["needs_human_review"] = needs_review
+    return safe, needs_review
+
+
+def _to_response(
+    proposal: ArchiveProposalRow, viewer: Users, authorized_titles: dict[int, str],
+) -> ArchiveProposalResponse:
+    safe, needs_review = _sanitize_proposal(proposal, authorized_titles)
     version = proposal.document_version
     document = version.document
     return ArchiveProposalResponse(
@@ -85,15 +200,15 @@ def _to_response(proposal: ArchiveProposalRow) -> ArchiveProposalResponse:
             physical_shelf_location=document.physical_shelf_location,
         ),
         status=proposal.status,
-        proposal=proposal.proposal,
+        proposal=safe,
         final_values=proposal.final_values,
-        needs_human_review=proposal.needs_human_review,
+        needs_human_review=needs_review,
         model_name=proposal.model_name,
-        error_message=proposal.error_message,
+        error_message="The archiving run failed." if proposal.error_message is not None else None,
         created_at=proposal.created_at,
         reviewed_by_id=proposal.reviewed_by_id,
         reviewed_at=proposal.reviewed_at,
-        review_note=proposal.review_note,
+        review_note=proposal.review_note if proposal.reviewed_by_id == viewer.id else None,
     )
 
 
@@ -131,7 +246,8 @@ async def archive_review_queue(
 
 
     rows = (await db.execute(query)).scalars().all()
-    return [_to_response(row) for row in rows]
+    titles = await _authorized_titles(db, current_user, list(rows))
+    return [_to_response(row, current_user, titles) for row in rows]
 
 
 @router.get("/document-types", response_model=list[str])
@@ -163,7 +279,8 @@ async def latest_proposal_for_version(
     proposal = (await db.execute(query)).scalar_one_or_none()
     if proposal is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No proposal for this version yet")
-    return _to_response(proposal)
+    titles = await _authorized_titles(db, current_user, [proposal])
+    return _to_response(proposal, current_user, titles)
 
 
 @router.post("/version/{version_id}/rerun", status_code=status.HTTP_202_ACCEPTED)
@@ -194,7 +311,8 @@ async def archive_review(
     current_user: Users=Depends(get_current_active_user)
 ):
     proposal = await _get_proposal(db, proposal_id, current_user)   # 404 + visibility handled by the helper
-    return _to_response(proposal)
+    titles = await _authorized_titles(db, current_user, [proposal])
+    return _to_response(proposal, current_user, titles)
 
 
 @router.post("/{proposal_id}/reject")
@@ -244,7 +362,9 @@ async def accept_proposal(
     old_title, old_type = document.title, version.doc_type   # to know later if we must re-index
 
     # Alon's values (his JSON uses 'suggested_shelf_location', so map it to our field name)
-    alon_json = proposal.proposal or {}   # None when Alon failed
+    titles = await _authorized_titles(db, current_user, [proposal])
+    sanitized, _ = _sanitize_proposal(proposal, titles)
+    alon_json = sanitized or {}
     alon = {
         "title": alon_json.get("title"),
         "document_type": alon_json.get("document_type"),
