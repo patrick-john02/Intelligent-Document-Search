@@ -1,10 +1,11 @@
 "use client";
 
 import { useState, useCallback, useEffect, useRef } from "react";
-import { ArchiveDocument, DocumentClearance, DocumentFileType } from "./types";
+import { ArchiveDocument } from "./types";
 import { uploadDocument, ClearanceLevelValue } from "@/lib/documentsApi";
 import { ApiError } from "@/lib/api";
 import { getLatestForVersion, ProposalStatus } from "@/lib/archiveReviewApi";
+import { toDocumentFileType, toUiClearance } from "./documentMapper";
 
 // Alon's review of one uploaded file (filled by polling GET /archive/version/{id}/latest)
 export type AlonReview =
@@ -60,10 +61,9 @@ const AGENT_PIPELINE_STEPS = [
   "Alon's archive review (about 1–2 min per file)",
 ];
 
-const POLL_EVERY_MS = 5000; // check for Alon's proposal every 5 s
-const POLL_MAX_MS = 5 * 60_000; // give up after 5 min (proposal still appears in Archive Review later)
+const POLL_EVERY_MS = 5000;
+const POLL_MAX_MS = 5 * 60_000;
 
-// Helper to format bytes
 export function formatFileSize(bytes: number): string {
   if (bytes === 0) return "0 Bytes";
   const k = 1024;
@@ -72,29 +72,19 @@ export function formatFileSize(bytes: number): string {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
 }
 
-// "Disbursement_Voucher-2024.pdf" -> "Disbursement Voucher 2024"
 export function titleFromFileName(fileName: string): string {
   return fileName.replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " ").trim() || fileName;
 }
 
-const UI_CLEARANCE: Record<ClearanceLevelValue, DocumentClearance> = {
-  public: "Public",
-  internal: "Internal",
-  confidential: "Confidential",
-  secret: "Restricted",
-  top_secret: "Restricted",
-};
-
 function toArchiveDocument(
   file: File,
   uploadedId: number,
+  versionId: number | null,
   config: ArchivingCabinetConfig,
   overrides?: { title?: string; orderNo?: string; seriesDate?: string }
 ): ArchiveDocument {
-  const ext = file.name.split(".").pop()?.toLowerCase();
-  const fileType: DocumentFileType =
-    ext === "xlsx" || ext === "xls" ? "xlsx" : ext === "docx" || ext === "doc" ? "docx" : "pdf";
-  const shelfLocation = `${config.cabinet} • ${config.shelf} • ${config.folder}`;
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  const shelfLocation = [config.cabinet, config.shelf, config.folder].filter(Boolean).join(" • ");
   const seriesYear = Number(
     (overrides?.seriesDate || config.seriesDate || new Date().toISOString()).slice(0, 4)
   );
@@ -102,10 +92,11 @@ function toArchiveDocument(
   return {
     id: uploadedId,
     title: overrides?.title?.trim() || titleFromFileName(file.name),
-    orderNo: overrides?.orderNo?.trim() || config.departmentOrder?.trim() || "Pending Review",
+    orderNo: overrides?.orderNo?.trim() || config.departmentOrder?.trim() || "",
     seriesYear: isNaN(seriesYear) ? new Date().getFullYear() : seriesYear,
     category: config.categoryName,
-    clearance: UI_CLEARANCE[config.clearanceLevel],
+    clearance: toUiClearance(config.clearanceLevel),
+    rawClearance: config.clearanceLevel,
     cabinet: config.cabinet,
     shelf: config.shelf,
     folder: config.folder,
@@ -113,11 +104,14 @@ function toArchiveDocument(
     ocrAccuracy: 0,
     fileSize: formatFileSize(file.size),
     pageCount: 0,
-    fileType,
+    fileType: toDocumentFileType(ext),
+    fileExtension: ext,
     fileName: file.name,
     version: "v1.0",
+    currentVersionId: versionId ?? undefined,
     ingestedDate: new Date().toISOString().split("T")[0],
     status: "Processing",
+    ingestionStatus: "uploaded",
     tags: [],
     summary: `Uploaded ${file.name}. OCR, classification and indexing are running in the background.`,
   };
@@ -146,19 +140,95 @@ export function useArchivingTask(
   const [processedDocs, setProcessedDocs] = useState<ArchiveDocument[]>([]);
   const [isFinished, setIsFinished] = useState(false);
 
-  // Polling timer for Alon's proposals (cleared on dismiss / unmount)
+  const lastConfigRef = useRef<ArchivingCabinetConfig | null>(null);
+  const queuedFilesRef = useRef<QueuedFile[]>([]);
+  useEffect(() => {
+    queuedFilesRef.current = queuedFiles;
+  }, [queuedFiles]);
+
+  // Polling timer with in-flight overlap guard
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
-  const stopPolling = () => {
+  const isPollTickRunning = useRef(false);
+  const pendingPollsRef = useRef<{ fileId: string; versionId: number; startedAt: number }[]>([]);
+
+  const stopPolling = useCallback(() => {
     if (pollTimer.current) clearInterval(pollTimer.current);
     pollTimer.current = null;
-  };
-  useEffect(() => stopPolling, []);
+    isPollTickRunning.current = false;
+  }, []);
 
-  // True while at least one uploaded file is still waiting for Alon
+  useEffect(() => stopPolling, [stopPolling]);
+
   const isReviewing = queuedFiles.some((q) => q.alon?.state === "waiting");
 
-  const updateFile = (id: string, patch: Partial<QueuedFile>) =>
+  const updateFile = useCallback((id: string, patch: Partial<QueuedFile>) => {
     setQueuedFiles((prev) => prev.map((q) => (q.id === id ? { ...q, ...patch } : q)));
+  }, []);
+
+  const ensurePolling = useCallback(
+    (entries: { fileId: string; versionId: number }[]) => {
+      if (entries.length === 0) return;
+      const now = Date.now();
+      const existingIds = new Set(pendingPollsRef.current.map((p) => p.fileId));
+      entries.forEach((e) => {
+        if (!existingIds.has(e.fileId)) {
+          pendingPollsRef.current.push({ ...e, startedAt: now });
+        }
+      });
+
+      if (pollTimer.current) return;
+
+      pollTimer.current = setInterval(async () => {
+        if (isPollTickRunning.current) return;
+        isPollTickRunning.current = true;
+        try {
+          const batch = [...pendingPollsRef.current];
+          const stillPending: typeof batch = [];
+
+          for (const w of batch) {
+            const timedOut = Date.now() - w.startedAt > POLL_MAX_MS;
+            try {
+              const p = await getLatestForVersion(w.versionId);
+              setStepIndex(2);
+              updateFile(w.fileId, {
+                alon:
+                  p.status === "failed" || !p.proposal
+                    ? { state: "failed", proposalId: p.id, error: p.error_message ?? undefined }
+                    : {
+                        state: "ready",
+                        proposalId: p.id,
+                        status: p.status,
+                        title: p.proposal.title,
+                        documentType: p.proposal.document_type,
+                        issueCount: p.proposal.issues.length,
+                        needsReview: p.needs_human_review,
+                      },
+              });
+            } catch (err) {
+              if (timedOut) {
+                updateFile(w.fileId, { alon: { state: "timeout" } });
+              } else {
+                stillPending.push(w);
+              }
+              if (!(err instanceof ApiError && err.status === 404)) {
+                console.warn("[archiving] poll error", err);
+              }
+            }
+          }
+
+          pendingPollsRef.current = stillPending;
+          if (stillPending.length === 0) {
+            stopPolling();
+            setStepIndex(AGENT_PIPELINE_STEPS.length);
+            setCurrentStep("Alon finished. Proposals are ready for review.");
+          }
+        } finally {
+          isPollTickRunning.current = false;
+        }
+      }, POLL_EVERY_MS);
+    },
+    [stopPolling, updateFile]
+  );
 
   const startArchiving = useCallback(
     async (
@@ -167,6 +237,11 @@ export function useArchivingTask(
       options?: { startMinimized?: boolean }
     ) => {
       if (files.length === 0) return;
+
+      // Stop any previous batch's polling immediately before starting a new batch
+      stopPolling();
+      pendingPollsRef.current = [];
+      lastConfigRef.current = config;
 
       const queue: QueuedFile[] = files.map((item, i) => {
         const f = item instanceof File ? item : item.file;
@@ -197,12 +272,13 @@ export function useArchivingTask(
       const uploaded: ArchiveDocument[] = [];
       const failed: string[] = [];
       const waiting: { fileId: string; versionId: number }[] = [];
-      const physicalShelfLocation = `${config.cabinet} • ${config.shelf} • ${config.folder}`;
+      const physicalShelfLocation = [config.cabinet, config.shelf, config.folder]
+        .filter(Boolean)
+        .join(" • ");
 
-      // Upload sequentially so server and worker queues aren't overwhelmed
       for (let i = 0; i < queue.length; i++) {
         const q = queue[i];
-        updateFile(q.id, { status: "processing" });
+        updateFile(q.id, { status: "processing", error: undefined });
         setCurrentStep(`Uploading ${q.name} (${i + 1}/${queue.length})`);
 
         const uploadTitle = q.customTitle?.trim() || titleFromFileName(q.name);
@@ -225,7 +301,7 @@ export function useArchivingTask(
             clearanceLevel: config.clearanceLevel,
           });
           uploaded.push(
-            toArchiveDocument(q.file, res.id, config, {
+            toArchiveDocument(q.file, res.id, res.version_id, config, {
               title: uploadTitle,
               orderNo: uploadDeptOrder,
               seriesDate: uploadSeriesDate,
@@ -254,49 +330,7 @@ export function useArchivingTask(
           : `${uploaded.length} uploaded, ${failed.length} failed`
       );
 
-      // Poll for Alon's real proposal for each uploaded version
-      stopPolling();
-      if (waiting.length > 0) {
-        const started = Date.now();
-        let pending = [...waiting];
-
-        pollTimer.current = setInterval(async () => {
-          const timedOut = Date.now() - started > POLL_MAX_MS;
-          const stillPending: typeof pending = [];
-
-          for (const w of pending) {
-            try {
-              const p = await getLatestForVersion(w.versionId);
-              setStepIndex(2);
-              updateFile(w.fileId, {
-                alon:
-                  p.status === "failed" || !p.proposal
-                    ? { state: "failed", proposalId: p.id, error: p.error_message ?? undefined }
-                    : {
-                        state: "ready",
-                        proposalId: p.id,
-                        status: p.status,
-                        title: p.proposal.title,
-                        documentType: p.proposal.document_type,
-                        issueCount: p.proposal.issues.length,
-                        needsReview: p.needs_human_review,
-                      },
-              });
-            } catch (err) {
-              if (timedOut) updateFile(w.fileId, { alon: { state: "timeout" } });
-              else stillPending.push(w);
-              if (!(err instanceof ApiError && err.status === 404)) console.warn("[archiving] poll error", err);
-            }
-          }
-
-          pending = stillPending;
-          if (pending.length === 0) {
-            stopPolling();
-            setStepIndex(AGENT_PIPELINE_STEPS.length);
-            setCurrentStep("Alon finished. Proposals are ready for review.");
-          }
-        }, POLL_EVERY_MS);
-      }
+      ensurePolling(waiting);
       setProcessedDocs(uploaded);
       setIsFinished(true);
 
@@ -305,25 +339,76 @@ export function useArchivingTask(
         onError(`Upload failed for ${failed.length} file(s): ${failed.join(" | ")}`);
       }
     },
-    [onComplete, onError]
+    [ensurePolling, onComplete, onError, stopPolling, updateFile]
   );
 
-  const minimize = useCallback(() => {
-    setIsMinimized(true);
-  }, []);
+  // Retry a single failed file without re-uploading successful items in the batch
+  const retryFile = useCallback(
+    async (fileId: string) => {
+      const config = lastConfigRef.current;
+      const target = queuedFilesRef.current.find((q) => q.id === fileId);
+      if (!config || !target || target.status !== "failed") return;
 
-  const maximize = useCallback(() => {
-    setIsMinimized(false);
-  }, []);
+      updateFile(fileId, { status: "processing", error: undefined });
+      setCurrentStep(`Retrying ${target.name}…`);
+
+      const physicalShelfLocation = [config.cabinet, config.shelf, config.folder]
+        .filter(Boolean)
+        .join(" • ");
+      const uploadTitle = target.customTitle?.trim() || titleFromFileName(target.name);
+      const uploadDeptOrder =
+        target.customDepartmentOrder?.trim() ||
+        config.departmentOrder?.trim() ||
+        "PENDING_EXTRACTION";
+      const uploadSeriesDate =
+        target.customSeriesDate?.trim() ||
+        config.seriesDate?.trim() ||
+        new Date().toISOString().split("T")[0];
+
+      try {
+        const res = await uploadDocument(target.file, {
+          title: uploadTitle,
+          departmentOrder: uploadDeptOrder,
+          seriesDate: uploadSeriesDate,
+          physicalShelfLocation,
+          categoryId: config.categoryId,
+          clearanceLevel: config.clearanceLevel,
+        });
+        const doc = toArchiveDocument(target.file, res.id, res.version_id, config, {
+          title: uploadTitle,
+          orderNo: uploadDeptOrder,
+          seriesDate: uploadSeriesDate,
+        });
+        updateFile(fileId, {
+          status: "completed",
+          error: undefined,
+          versionId: res.version_id ?? undefined,
+          alon: res.version_id ? { state: "waiting" } : undefined,
+        });
+        setCurrentStep(`${target.name} uploaded — processing on server`);
+        if (res.version_id) ensurePolling([{ fileId, versionId: res.version_id }]);
+        if (onComplete) onComplete([doc]);
+      } catch (err) {
+        const msg = errorText(err);
+        updateFile(fileId, { status: "failed", error: msg });
+        if (onError) onError(`Retry failed for ${target.name}: ${msg}`);
+      }
+    },
+    [ensurePolling, onComplete, onError, updateFile]
+  );
+
+  const minimize = useCallback(() => setIsMinimized(true), []);
+  const maximize = useCallback(() => setIsMinimized(false), []);
 
   const dismiss = useCallback(() => {
     stopPolling();
+    pendingPollsRef.current = [];
     setIsActive(false);
     setIsMinimized(true);
     setProgress(0);
     setIsFinished(false);
     setQueuedFiles([]);
-  }, []);
+  }, [stopPolling]);
 
   return {
     isActive,
@@ -337,6 +422,7 @@ export function useArchivingTask(
     isFinished,
     isReviewing,
     startArchiving,
+    retryFile,
     minimize,
     maximize,
     dismiss,

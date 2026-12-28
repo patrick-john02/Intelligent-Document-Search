@@ -4,7 +4,7 @@ import ArticleRoundedIcon from "@mui/icons-material/ArticleRounded";
 import PictureAsPdfRoundedIcon from "@mui/icons-material/PictureAsPdfRounded";
 import ImageOutlinedIcon from "@mui/icons-material/ImageOutlined";
 import InsertDriveFileOutlinedIcon from "@mui/icons-material/InsertDriveFileOutlined";
-import { DocumentFileType } from "./types";
+import { DocumentClearance, DocumentFileType } from "./types";
 
 // Custom MIME type keeps internal document drags separate from OS file drops ("Files").
 export const DOCUMENT_DRAG_MIME = "application/x-archive-document-id";
@@ -83,22 +83,41 @@ export function parseSizeInBytes(sizeStr: string): number {
   return num;
 }
 
+export function getClearanceChipColor(
+  clearance: DocumentClearance
+): "success" | "info" | "warning" | "error" {
+  switch (clearance) {
+    case "Public":
+      return "success";
+    case "Internal":
+      return "info";
+    case "Confidential":
+    case "Restricted":
+      return "warning";
+    case "Secret":
+    case "Top Secret":
+      return "error";
+    default:
+      return "info";
+  }
+}
+
 export function getFileTypeBadge(fileType: DocumentFileType, fileExtension?: string) {
   const ext = (fileExtension || "").toLowerCase();
 
-  if (INLINE_IMAGE_EXTENSIONS.has(ext) || ext === "tiff") {
+  if (fileType === "image" || INLINE_IMAGE_EXTENSIONS.has(ext) || ext === "tiff") {
     return {
-      label: ext.toUpperCase(),
-      extension: `.${ext}`,
+      label: ext ? ext.toUpperCase() : "Image",
+      extension: ext ? `.${ext}` : ".png",
       paletteKey: "secondary" as const,
       icon: <ImageOutlinedIcon sx={{ fontSize: 20, color: "secondary.main" }} />,
     };
   }
 
-  if (ext === "txt" || ext === "ppt" || ext === "pptx") {
+  if (fileType === "other" || ext === "txt" || ext === "ppt" || ext === "pptx") {
     return {
-      label: ext.toUpperCase(),
-      extension: `.${ext}`,
+      label: ext ? ext.toUpperCase() : "File",
+      extension: ext ? `.${ext}` : "",
       paletteKey: "primary" as const,
       icon: <InsertDriveFileOutlinedIcon sx={{ fontSize: 20, color: "text.secondary" }} />,
     };

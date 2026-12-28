@@ -25,6 +25,7 @@ interface CabinetSelectDropdownProps {
   onShelfChange: (val: string) => void;
   folder: string;
   onFolderChange: (val: string) => void;
+  existingCabinets?: string[];
 }
 
 const DEFAULT_CABINETS = [
@@ -43,10 +44,16 @@ export default function CabinetSelectDropdown({
   onShelfChange,
   folder,
   onFolderChange,
+  existingCabinets = [],
 }: CabinetSelectDropdownProps) {
-  const [cabinets, setCabinets] = useState<string[]>(DEFAULT_CABINETS);
+  const [customCabinets, setCustomCabinets] = useState<string[]>([]);
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [newCabinetInput, setNewCabinetInput] = useState("");
+
+  const cabinets = React.useMemo(() => {
+    const base = existingCabinets.length > 0 ? existingCabinets : DEFAULT_CABINETS;
+    return Array.from(new Set([...base, ...customCabinets, ...(cabinet ? [cabinet] : [])]));
+  }, [existingCabinets, customCabinets, cabinet]);
 
   const handleSelectChange = (val: string) => {
     if (val === "__ADD_NEW__") {
@@ -63,7 +70,7 @@ export default function CabinetSelectDropdown({
     if (!trimmed) return;
 
     if (!cabinets.includes(trimmed)) {
-      setCabinets((prev) => [...prev, trimmed]);
+      setCustomCabinets((prev) => [...prev, trimmed]);
     }
     onCabinetChange(trimmed);
     setIsAddOpen(false);
@@ -180,7 +187,7 @@ export default function CabinetSelectDropdown({
         <form onSubmit={handleAddNewCabinet}>
           <DialogContent>
             <Typography variant="body2" sx={{ color: "text.secondary", fontSize: "0.82rem", mb: 2 }}>
-              Register a new physical cabinet location in the accounting archive room.
+              Register a new physical cabinet location in the archive storage room.
             </Typography>
             <TextField
               autoFocus

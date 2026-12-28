@@ -27,18 +27,17 @@ import MenuRoundedIcon from "@mui/icons-material/MenuRounded";
 import MenuOpenRoundedIcon from "@mui/icons-material/MenuOpenRounded";
 
 import DocumentsBreadcrumbs from "./DocumentsBreadcrumbs";
+import type { DocumentBreadcrumbItem } from "./useDocumentsManager";
 import { IntelligenceTab } from "./DocumentIntelligencePane";
 import { ArchiveDocument } from "./types";
 
 type ViewMode = "grid" | "list" | "cabinet";
 
 export interface DocumentsHeaderBarProps {
-  breadcrumbTrail: { id: string | null; name: string }[];
-  currentFolderId: string | null;
-  onNavigateFolder: (folderId: string | null) => void;
-  onNavigateBack: () => void;
-  folderCount: number;
+  breadcrumbTrail: DocumentBreadcrumbItem[];
+  onNavigateRoot: () => void;
   fileCount: number;
+  totalCount: number;
   viewMode: ViewMode;
   onViewModeChange: (mode: ViewMode) => void;
   isIntelligenceOpen: boolean;
@@ -52,12 +51,10 @@ export interface DocumentsHeaderBarProps {
   onOpenUpload: () => void;
   isSidebarOpen?: boolean;
   onToggleSidebar?: () => void;
-  onMoveDocumentToFolder?: (docId: string, targetFolderId: string | null) => void;
 }
 
 const CONTROL_HEIGHT = 34;
 
-// Square, outlined icon button that shows an "active" state (sidebar, inspector, Mayumi)
 const toggleIconSx = (active: boolean) => ({
   width: CONTROL_HEIGHT,
   height: CONTROL_HEIGHT,
@@ -71,11 +68,9 @@ const toggleIconSx = (active: boolean) => ({
 
 export default function DocumentsHeaderBar({
   breadcrumbTrail,
-  currentFolderId,
-  onNavigateFolder,
-  onNavigateBack,
-  folderCount,
+  onNavigateRoot,
   fileCount,
+  totalCount,
   viewMode,
   onViewModeChange,
   isIntelligenceOpen,
@@ -89,13 +84,11 @@ export default function DocumentsHeaderBar({
   onOpenUpload,
   isSidebarOpen = false,
   onToggleSidebar,
-  onMoveDocumentToFolder,
 }: DocumentsHeaderBarProps) {
   const isInspectorActive = isIntelligenceOpen && intelligenceTab === "dossier";
   const isMayumiActive = isIntelligenceOpen && intelligenceTab === "mayumi";
 
   return (
-    // Vault mode is shown here (tinted header + chip) instead of in a separate banner row
     <Box
       sx={(theme: Theme) => ({
         display: "flex",
@@ -108,18 +101,19 @@ export default function DocumentsHeaderBar({
         bgcolor: isDeletedMode ? alpha(theme.palette.warning.main, 0.08) : "transparent",
         borderRadius: isDeletedMode ? "8px 8px 0 0" : 0,
         flexWrap: "wrap",
-        gap: 1.5,
+        gap: 1.25,
         flexShrink: 0,
       })}
     >
       {/* Left: sidebar toggle, breadcrumbs, vault indicator */}
-      <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap", minWidth: 0 }}>
+      <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap", minWidth: 0, flex: "1 1 auto" }}>
         {onToggleSidebar && (
-          <Tooltip title={isSidebarOpen ? "Collapse file directory" : "Expand file directory"}>
+          <Tooltip title={isSidebarOpen ? "Collapse archive directory" : "Expand archive directory"}>
             <IconButton
               size="small"
               onClick={onToggleSidebar}
-              aria-label={isSidebarOpen ? "Collapse file directory" : "Expand file directory"}
+              aria-expanded={isSidebarOpen}
+              aria-label={isSidebarOpen ? "Collapse archive directory" : "Expand archive directory"}
               sx={toggleIconSx(isSidebarOpen)}
             >
               {isSidebarOpen ? <MenuOpenRoundedIcon fontSize="small" /> : <MenuRoundedIcon fontSize="small" />}
@@ -129,13 +123,9 @@ export default function DocumentsHeaderBar({
 
         <DocumentsBreadcrumbs
           breadcrumbTrail={breadcrumbTrail}
-          currentFolderId={currentFolderId}
-          onNavigate={onNavigateFolder}
-          onBack={onNavigateBack}
-          folderCount={folderCount}
+          onNavigateRoot={onNavigateRoot}
           fileCount={fileCount}
-          isDeletedMode={isDeletedMode}
-          onMoveDocumentToFolder={onMoveDocumentToFolder}
+          totalCount={totalCount}
         />
 
         {isDeletedMode && (
@@ -151,7 +141,17 @@ export default function DocumentsHeaderBar({
       </Box>
 
       {/* Right: view switcher, selection actions, vault toggle, upload */}
-      <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexShrink: 0 }}>
+      <Stack
+        direction="row"
+        spacing={0.75}
+        useFlexGap
+        sx={{
+          alignItems: "center",
+          flexWrap: "wrap",
+          justifyContent: { xs: "flex-start", sm: "flex-end" },
+          width: { xs: "100%", sm: "auto" },
+        }}
+      >
         <ToggleButtonGroup
           value={viewMode}
           exclusive
@@ -164,7 +164,7 @@ export default function DocumentsHeaderBar({
               py: 0.5,
               px: 1,
               height: CONTROL_HEIGHT,
-              minWidth: 36,
+              minWidth: 34,
             },
           }}
         >
@@ -173,8 +173,8 @@ export default function DocumentsHeaderBar({
               <GridViewRoundedIcon sx={{ fontSize: 18 }} />
             </ToggleButton>
           </Tooltip>
-          <Tooltip title="List view table">
-            <ToggleButton value="list" aria-label="List view table">
+          <Tooltip title="List view">
+            <ToggleButton value="list" aria-label="List view">
               <ViewListRoundedIcon sx={{ fontSize: 18 }} />
             </ToggleButton>
           </Tooltip>
@@ -185,9 +185,12 @@ export default function DocumentsHeaderBar({
           </Tooltip>
         </ToggleButtonGroup>
 
-        <Divider orientation="vertical" flexItem sx={{ height: 20, my: "auto" }} />
+        <Divider
+          orientation="vertical"
+          flexItem
+          sx={{ height: 20, my: "auto", display: { xs: "none", sm: "block" } }}
+        />
 
-        {/* Document inspector & Mayumi AI actions */}
         <Tooltip title={isInspectorActive ? "Hide details inspector" : "Show details inspector"}>
           <IconButton
             size="small"
@@ -249,9 +252,13 @@ export default function DocumentsHeaderBar({
           </Button>
         </Tooltip>
 
-        <Divider orientation="vertical" flexItem sx={{ height: 20, my: "auto" }} />
+        <Divider
+          orientation="vertical"
+          flexItem
+          sx={{ height: 20, my: "auto", display: { xs: "none", sm: "block" } }}
+        />
 
-        <Tooltip title={isDeletedMode ? "Back to active records" : "Show deleted records"}>
+        <Tooltip title={isDeletedMode ? "Back to active records" : "Show Retention Vault (deleted records)"}>
           <Button
             variant={isDeletedMode ? "contained" : "outlined"}
             color={isDeletedMode ? "warning" : "inherit"}
@@ -269,8 +276,8 @@ export default function DocumentsHeaderBar({
               borderRadius: 1.5,
               textTransform: "none",
               fontWeight: 700,
-              fontSize: "0.8rem",
-              px: 1.5,
+              fontSize: "0.78rem",
+              px: { xs: 1.1, sm: 1.5 },
               height: CONTROL_HEIGHT,
               boxShadow: "none",
               ...(!isDeletedMode && {
@@ -280,7 +287,7 @@ export default function DocumentsHeaderBar({
               }),
             }}
           >
-            {isDeletedMode ? "Exit vault" : `Deleted (${totalDeletedCount})`}
+            {isDeletedMode ? "Exit vault" : `Vault (${totalDeletedCount})`}
           </Button>
         </Tooltip>
 
@@ -296,8 +303,9 @@ export default function DocumentsHeaderBar({
               textTransform: "none",
               fontWeight: 700,
               boxShadow: "none",
-              px: 2,
+              px: { xs: 1.5, sm: 2 },
               height: CONTROL_HEIGHT,
+              ml: { xs: "auto", sm: 0 },
             }}
           >
             Upload

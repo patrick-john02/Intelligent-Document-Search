@@ -11,6 +11,27 @@ export const CLEARANCE_OPTIONS: { value: ClearanceLevelValue; label: string }[] 
   { value: "top_secret", label: "Top Secret" },
 ];
 
+export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MiB (matches backend MAX_UPLOAD_BYTES)
+
+export const ALLOWED_UPLOAD_EXTENSIONS = [
+  "pdf",
+  "doc",
+  "docx",
+  "ppt",
+  "xlsx",
+  "xls",
+  "txt",
+  "csv",
+  "png",
+  "jpg",
+  "jpeg",
+  "webp",
+  "tiff",
+  "bmp",
+] as const;
+
+export const UPLOAD_ACCEPT_ATTRIBUTE = ALLOWED_UPLOAD_EXTENSIONS.map((ext) => `.${ext}`).join(",");
+
 export interface DocumentCategory {
   id: number;
   name: string;
@@ -63,11 +84,10 @@ export interface ApiUser {
   division: string;
 }
 
-// Matches DocumentVersionSchema
+// Matches DocumentVersionSchema (storage_path intentionally omitted per D13)
 export interface ApiDocumentVersion {
   id: number;
   document_id: number;
-  storage_path: string;
   file_name: string;
   file_extension: string;
   file_size: number;
@@ -75,6 +95,14 @@ export interface ApiDocumentVersion {
   status: string; // uploaded | extracting | classifying | chunking | embedding | indexed | failed: ...
   is_current: boolean;
   uploaded_by: ApiUser | null;
+  // Optional metadata exposed when serialized by backend
+  uploaded_at?: string | null;
+  ocr_accuracy_score?: number | null;
+  doc_type?: string | null;
+  classification_status?: string | null;
+  classification_confidence?: number | null;
+  needs_text_review?: boolean;
+  text_verified?: boolean;
 }
 
 // Matches DocumentSchema

@@ -32,6 +32,10 @@ export const STALE_TIMES = {
   myUploadsSettled: 30 * SECOND,
   /** GET /api/documents/{id} — document detail metadata used by preview modal. */
   documentDetail: 60 * SECOND,
+  /** GET /api/documents/all when any visible document is still processing. */
+  documentsActive: 0,
+  /** GET /api/documents/all when all visible documents are in terminal states. */
+  documentsSettled: 30 * SECOND,
   /** GET /api/admin/dashboard — executive summary KPI counts and period deltas. */
   adminSummary: 30 * SECOND,
   /** GET /api/admin/dashboard/activity-trend — monthly bucketed activity series. */
@@ -65,6 +69,8 @@ export const CACHE_POLICY = {
   myUploadsPollMs: 10 * SECOND,
   /** Poll /admin/dashboard/recent-ingestions every 10s only while items are queued or processing. */
   adminIngestionsPollMs: 10 * SECOND,
+  /** Poll /documents/all every 10s only while at least one document is processing. */
+  documentsPollMs: 10 * SECOND,
 } as const;
 
 export const queryKeys = {
@@ -90,6 +96,8 @@ export const queryKeys = {
   },
   documents: {
     all: ["documents"] as const,
+    list: () => ["documents", "list"] as const,
+    deleted: () => ["documents", "deleted"] as const,
     detail: (documentId: number) => ["documents", "detail", documentId] as const,
   },
   categories: {

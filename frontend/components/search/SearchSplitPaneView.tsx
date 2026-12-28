@@ -48,8 +48,10 @@ export interface SearchSplitPaneViewProps {
 const CLEARANCE_COLOR: Record<DocumentClearance, "success" | "info" | "warning" | "error"> = {
   Public: "success",
   Internal: "info",
+  Confidential: "warning",
   Restricted: "warning",
-  Confidential: "error",
+  Secret: "error",
+  "Top Secret": "error",
 };
 
 function getMatchChip(

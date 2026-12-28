@@ -1,7 +1,29 @@
-export type DocumentFileType = "pdf" | "xlsx" | "docx";
+import type { ClearanceLevelValue } from "@/lib/documentsApi";
 
-export type DocumentClearance = "Public" | "Internal" | "Restricted" | "Confidential";
-export type DocumentClearanceFilterOption = "All" | DocumentClearance;
+export type DocumentFileType = "pdf" | "xlsx" | "docx" | "image" | "other";
+
+export type BackendClearanceLabel =
+  | "Public"
+  | "Internal"
+  | "Confidential"
+  | "Secret"
+  | "Top Secret";
+
+// Includes "Restricted" for backwards compatibility with legacy bookmark types
+export type DocumentClearance = BackendClearanceLabel | "Restricted";
+export type DocumentClearanceFilterOption = "All" | BackendClearanceLabel;
+
+export interface ArchiveDocumentVersionSummary {
+  id: number;
+  versionNumber: number;
+  fileName: string;
+  fileExtension: string;
+  fileSize: string;
+  status: string;
+  isCurrent: boolean;
+  uploadedAt?: string;
+  uploadedByName?: string;
+}
 
 export interface ArchiveDocument {
   id: string | number;
@@ -10,29 +32,37 @@ export interface ArchiveDocument {
   seriesYear: number | string;
   category: string;
   clearance: DocumentClearance;
+  rawClearance?: ClearanceLevelValue;
   cabinet: string;
   shelf: string;
   folder: string;
   folderId?: string;
   shelfLocation: string;
-  ocrAccuracy: number; // e.g. 98.4
+  ocrAccuracy: number; // 0 when not returned by backend
   fileSize: string;
   pageCount: number;
   fileType: DocumentFileType;
   fileName?: string;
   version: string;
   ingestedDate: string; // ISO date format YYYY-MM-DD
+  updatedAt?: string;
   status: "Indexed" | "Processing" | "Archived" | "Failed";
   // Set for documents loaded from the backend (GET /api/documents/all)
   currentVersionId?: number;
-  fileExtension?: string; // real extension, e.g. "png" (fileType only covers pdf/xlsx/docx)
+  fileExtension?: string; // real extension, e.g. "png"
   ingestionStatus?: string; // raw document_version.status from the pipeline
+  docType?: string | null;
+  classificationStatus?: string | null;
+  needsTextReview?: boolean;
+  textVerified?: boolean;
+  versions?: ArchiveDocumentVersionSummary[];
   tags: { name: string; score: number }[];
   summary: string;
   uploadedBy?: {
     username?: string;
     name: string;
     division: string;
+    office?: string;
     position?: string;
     avatar?: string;
   };

@@ -34,6 +34,7 @@ export interface DocumentUploadActivityPanelProps {
   isFinished: boolean;
   isReviewing: boolean;
   onOpenDetails?: () => void;
+  onRetryFile?: (fileId: string) => void;
   onDismiss: () => void;
 }
 
@@ -43,6 +44,7 @@ export default function DocumentUploadActivityPanel({
   isFinished,
   isReviewing,
   onOpenDetails,
+  onRetryFile,
   onDismiss,
 }: DocumentUploadActivityPanelProps) {
   const [isExpanded, setIsExpanded] = useState(true);
@@ -316,6 +318,7 @@ export default function DocumentUploadActivityPanel({
                   key={item.id}
                   item={item}
                   onNavigateReview={onDismiss}
+                  onRetry={onRetryFile}
                 />
               ))}
             </List>
