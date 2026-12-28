@@ -6,12 +6,12 @@ from fastapi import (
 from pydantic import BaseModel
 from rag.classification.store import confirm_classification
 from tools.access.permissions import (
-    READ_ALL_DOCUMENTS, WRITE_DOCUMENTS, authorize_clearance_change, can_manage_document,
-    has_permission, visible_document_filters,
+    WRITE_DOCUMENTS, authorize_clearance_change, can_manage_document,
+    has_permission, readable_documents_filter,
 )
 from rag.pipeline import reindex_from_checkpoint
 from fastapi_pagination import Page, add_pagination, paginate
-from sqlalchemy import select, desc, func, update, or_
+from sqlalchemy import select, func, update
 from fastapi.concurrency import run_in_threadpool
 from rag.pipeline import start_ingestion_pipeline
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -74,32 +74,14 @@ ALLOWED_EXTENSIONS = {
 #fetch all documents
 @router.get("/all",status_code=status.HTTP_200_OK, response_model=list[DocumentSchema])
 async def get_all_documents(
-    document_id: int,
-    db:AsyncSession=Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: Users = Depends(get_current_active_user),
 ):
-    permission = get_user_permissions(current_user)
-
-    
-    document_query = select(DocumentModel).where(
-        DocumentModel.id == document_id,
-        *visible_document_filters(current_user)
-        # DocumentModel.is_deleted.is_(False),
+    query = (
+        select(DocumentModel)
+        .where(readable_documents_filter(current_user))
+        .order_by(DocumentModel.created_at.desc())
     )
-
-    if has_permission(permission, READ_ALL_DOCUMENTS):
-        query = document_query
-
-    elif "documents:read_public" in permission:
-        query=document_query.where(
-            or_(
-                DocumentModel.created_by_id == current_user.id,
-                DocumentModel.clearance_level == ClearanceLevel.PUBLIC
-            )
-        )
-
-    else:
-        query = document_query.where(DocumentModel.created_by_id == current_user.id)
 
     result = await db.execute(query.options(
         selectinload(DocumentModel.versions),
@@ -138,27 +120,10 @@ async def get_document(
     db:AsyncSession=Depends(get_db),
     current_user: Users = Depends(get_current_active_user),
 ):
-    permission = get_user_permissions(current_user)
-
-    document_query = select(DocumentModel).where(
+    query = select(DocumentModel).where(
         DocumentModel.id == document_id,
-        DocumentModel.is_deleted.is_(False), 
+        readable_documents_filter(current_user),
     )
-
-    if has_permission(permission, READ_ALL_DOCUMENTS):
-        query = document_query
-
-    elif "document:read_public" in permission:
-        query=document_query.where(
-            or_(
-                
-                DocumentModel.created_by_id == current_user.id,
-                DocumentModel.clearance_level == ClearanceLevel.PUBLIC
-            )
-        )
-    else:
-
-        query = document_query.where(DocumentModel.created_by_id == current_user.id)
 
     result = await db.execute(query.options(
         selectinload(DocumentModel.versions),
@@ -181,33 +146,17 @@ async def download_document_version(
     db:AsyncSession = Depends(get_db),
     current_user: Users = Depends(get_current_active_user)
 ):
-    permission = get_user_permissions(current_user)
-
     query = (
         select(DocumentVersion)
         .join(DocumentVersion.document)
         .where(
-            DocumentVersion.id ==version_id,
-            *visible_document_filters(current_user)
+            DocumentVersion.id == version_id,
+            readable_documents_filter(current_user),
         )
     )
-    result = await db.execute(query)
-    version = result.scalar_one_or_none()
-
-    if not version or not version.document or version.document.is_deleted:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Document Version not Found"
-        )
-
-    document = version.document
-    is_admin = has_permission(permission, READ_ALL_DOCUMENTS)
-    is_public = "document:read_public" in permission and document.clearance_level == ClearanceLevel.PUBLIC
-    is_owner = document.created_by_id == current_user.id
-
-    if not(is_admin or is_public or is_owner):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="You don't have permission to view or download this file"
-        )
+    version = (await db.execute(query)).scalar_one_or_none()
+    if version is None:
+        raise HTTPException(status_code=404, detail="Document version not found")
 
     file_path= Path(version.storage_path)
     if not file_path.exists():

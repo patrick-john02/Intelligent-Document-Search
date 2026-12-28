@@ -182,3 +182,49 @@ async def test_metadata_persistence(document_api, payload, status):
         assert row.title == ("Updated" if status == 200 else "Archive")
         assert row.clearance_level == ClearanceLevel.INTERNAL
         assert row.document_category_id == 2
+
+
+@pytest.mark.parametrize(
+    "grants,superuser,expected",
+    [
+        ((), False, {2, 7, 8}),
+        (("document:read_public",), False, {1, 2, 7, 8}),
+        (("documents:read_all",), False, {1, 2, 3, 7, 8}),
+        (("document.read_all",), False, {1, 2, 3, 7, 8}),
+        ((), True, {2, 4, 7, 8}),
+    ],
+)
+async def test_document_reads_use_clearance_and_grants(document_api, grants, superuser, expected):
+    client, user, _ = document_api
+    caller = make_user(*grants, superuser=superuser)
+    user.system_role, user.is_superuser = caller.system_role, caller.is_superuser
+    response = await client.get(f"{PREFIX}/all")
+    assert response.status_code == 200
+    assert {item["id"] for item in response.json()} == expected
+    for document_id in range(1, 9):
+        detail = await client.get(f"{PREFIX}/{document_id}")
+        assert detail.status_code == (200 if document_id in expected else 404)
+
+
+@pytest.mark.parametrize("grant,version_id,expected", [
+    (None, 21, 200),
+    (None, 11, 404),
+    ("document:read_public", 11, 200),
+    ("documents:read_all", 41, 404),
+    ("documents:read_all", 61, 404),
+])
+async def test_download_applies_read_policy(document_api, grant, version_id, expected, tmp_path):
+    from api.models.document import DocumentVersion
+
+    client, user, sessions = document_api
+    user.system_role = make_user(*([grant] if grant else [])).system_role
+    file = tmp_path / "document"
+    file.write_bytes(b"synthetic document")
+    async with sessions() as db:
+        version = await db.get(DocumentVersion, version_id)
+        version.storage_path = str(file)
+        await db.commit()
+    response = await client.get(f"{PREFIX}/version/{version_id}/download")
+    assert response.status_code == expected
+    if expected == 200:
+        assert response.content == b"synthetic document"
