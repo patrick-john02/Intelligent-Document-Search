@@ -1,0 +1,147 @@
+name: security-gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  security-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: ids_security_test
+          # Services start before steps. The entrypoint reads a fresh kernel UUID.
+          POSTGRES_PASSWORD_FILE: /proc/sys/kernel/random/uuid
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+        options: --publish 127.0.0.1::5432
+    env:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: ids_security_test
+      HOST: 127.0.0.1
+      # The collection initialization imports these settings before pytest runs.
+      CORS_ORIGINS: http://localhost:3000
+      GROQ: test-groq
+      GOOGLE_API_KEY: test-google
+      SECRET_KEY: security-gate-test-only-signing-key
+      ALGORITHM: HS256
+      EMBEDDING_PROVIDER: ollama
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
+        with:
+          python-version: '3.11'
+          enable-cache: false
+
+      - name: Install locked dependencies
+        run: uv sync --frozen
+
+      - name: Wait for PostgreSQL
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          timeout 60s bash -c '
+            until docker exec "$POSTGRES_CONTAINER" pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"; do
+              sleep 1
+            done
+          '
+
+      - name: Provision disposable database
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          psql_admin() {
+            docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"
+          }
+
+          binding="$(docker port "$POSTGRES_CONTAINER" 5432/tcp)"
+          [[ "$binding" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
+          export POSTGRES_PORT="${BASH_REMATCH[1]}"
+          POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          export POSTGRES_PASSWORD
+          reader_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          echo "::add-mask::$reader_password"
+
+          printf '%s\n%s\n' "$POSTGRES_PASSWORD" "$POSTGRES_PASSWORD" | psql_admin -c '\password postgres'
+          export DATABASE_URL="postgresql+asyncpg://$POSTGRES_USER:$POSTGRES_PASSWORD@$HOST:$POSTGRES_PORT/$POSTGRES_DB"
+          reader_url="postgresql+asyncpg://docintel_mcp_ro:$reader_password@$HOST:$POSTGRES_PORT/$POSTGRES_DB"
+          echo "::add-mask::$DATABASE_URL"
+          echo "::add-mask::$reader_url"
+
+          psql_admin -c 'CREATE EXTENSION vector'
+          UV_NO_SYNC=1 uv run alembic upgrade ab32cd620ad7
+          UV_NO_SYNC=1 uv run python -c 'import asyncio; from core.dependencies import vector_store; asyncio.run(vector_store.acreate_collection())'
+          UV_NO_SYNC=1 uv run alembic upgrade head
+          UV_NO_SYNC=1 uv run alembic current
+          psql_admin -f - < deployment/database/provision_mcp_role.sql
+          psql_admin -f - < deployment/database/grant_mcp_access.sql
+          printf '%s\n%s\n' "$reader_password" "$reader_password" | psql_admin -c '\password docintel_mcp_ro'
+          psql_admin -c 'ALTER ROLE docintel_mcp_ro LOGIN'
+          [[ "$(psql_admin -Atc 'SELECT count(*) FROM public.documents')" == 0 ]]
+
+          {
+            printf 'POSTGRES_PORT=%s\nPOSTGRES_PASSWORD=%s\n' "$POSTGRES_PORT" "$POSTGRES_PASSWORD"
+            printf 'DATABASE_URL=%s\nMCP_TEST_URL=%s\n' "$DATABASE_URL" "$reader_url"
+          } >> "$GITHUB_ENV"
+
+      - name: Export test settings
+        run: |
+          {
+            printf 'TEST_DATABASE_URL=%s\nTEST_MCP_DATABASE_URL=%s\n' "$DATABASE_URL" "$MCP_TEST_URL"
+            printf 'REQUIRE_SECURITY_DB_TESTS=1\n'
+            printf 'SECURITY_GATE_REPORT=%s/security-gate-report.json\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+
+      - name: Run security gate
+        id: pytest
+        env:
+          UV_NO_SYNC: '1'
+          PYTHONPATH: ${{ github.workspace }}
+        run: uv run pytest test/ -p test.security_gate
+
+      - name: Verify gate report
+        if: ${{ !cancelled() && (steps.pytest.outcome == 'success' || steps.pytest.outcome == 'failure') }}
+        run: |
+          uv run --no-sync python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          report_path = Path(os.environ["SECURITY_GATE_REPORT"])
+          if not report_path.is_file():
+              raise SystemExit("Security gate report is missing")
+          report = json.loads(report_path.read_bytes())
+          if not isinstance(report, dict) or report.get("status") != "pass":
+              raise SystemExit("Security gate report did not pass")
+          inventory = subprocess.check_output(["git", "show", "HEAD:test/security_inventory.toml"])
+          if report.get("inventory_sha256") != hashlib.sha256(inventory).hexdigest():
+              raise SystemExit("Security gate inventory hash differs from the committed inventory")
+          PY
+
+      - name: Upload gate report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: security-gate-report
+          path: ${{ runner.temp }}/security-gate-report.json
+          if-no-files-found: warn
