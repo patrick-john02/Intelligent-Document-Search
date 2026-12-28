@@ -15,7 +15,7 @@ from api.models.document import (
 )
 from api.models.users import Users
 from core.database import SessionLocal
-from tools.access.permissions import clearance_filter
+from tools.access.permissions import active_document_filter
 
 
 class RecordsFilters(BaseModel):
@@ -45,7 +45,7 @@ def _base_query(*columns):
         .join(DocumentVersion, (DocumentVersion.document_id == DocumentModel.id) & DocumentVersion.is_current.is_(True))
         .outerjoin(DocumentCategory, DocumentCategory.id == DocumentModel.document_category_id)
         .outerjoin(Users, Users.id == DocumentModel.created_by_id)
-        .where(DocumentModel.is_deleted.is_(False), clearance_filter())
+        .where(active_document_filter())
     )
     
     
@@ -189,7 +189,7 @@ async def get_record_details_tool(reference: str) -> tuple[str, list[dict]]:
 
     query = (
         select(DocumentModel)
-        .where(condition, DocumentModel.is_deleted.is_(False), clearance_filter())
+        .where(condition, active_document_filter())
         .options(selectinload(DocumentModel.versions).selectinload(DocumentVersion.uploaded_by))
         .order_by(DocumentModel.created_at.desc())
         .limit(5)

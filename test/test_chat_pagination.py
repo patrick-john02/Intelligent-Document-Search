@@ -44,8 +44,11 @@ def anyio_backend() -> str:
 
 
 @pytest.fixture
-async def chat_client() -> AsyncIterator[tuple[AsyncClient, Session]]:
+async def chat_client(monkeypatch) -> AsyncIterator[tuple[AsyncClient, Session]]:
     from api.views.chat_view import router
+    from core.configurations import app_settings
+
+    monkeypatch.setattr(app_settings, "CHAT_LEGACY_MAX_CONVERSATION_ID", 0)
 
     engine = create_engine("sqlite://")
     created_at = datetime(2026, 1, 1)
@@ -145,7 +148,7 @@ async def test_empty_history_page(chat_client, url):
     client, _ = chat_client
     response = await client.get(url)
     assert response.status_code == 200
-    assert response.json() == {"items": [], "has_more": False, "next_cursor": None}
+    assert response.json() == {"items": [], "has_more": False, "next_cursor": None, "is_restricted": False}
 
 
 @pytest.mark.anyio
@@ -211,7 +214,7 @@ async def test_saved_citations_include_visible_exact_version(chat_client):
             {"document_id": 2, "document_version_id": 12},
             {"document_id": 3, "document_version_id": 13},
         ],
-        allowed_levels=["public", "secret"],
+        current_user=Users(id=1, is_superuser=True),
     )
     assert [citation.version_id for citation in saved.citations] == [10, 12, 13]
 
@@ -229,3 +232,27 @@ async def test_saved_citations_include_visible_exact_version(chat_client):
          "title": "Canonical title", "page_number": 2}
     ]
     assert response.json()["items"][0]["citations"] == []
+
+
+@pytest.mark.anyio
+async def test_conversation_list_reports_restricted_state(chat_client, monkeypatch):
+    from core.configurations import app_settings
+
+    client, _ = chat_client
+    monkeypatch.setattr(app_settings, "CHAT_LEGACY_MAX_CONVERSATION_ID", None)
+    response = await client.get("/api/chat/list")
+    assert response.status_code == 200
+    assert {item["id"] for item in response.json()} == {1, 3}
+    assert all(
+        item["is_restricted"] is True and item["title"] == "Restricted conversation"
+        for item in response.json()
+    )
+
+    monkeypatch.setattr(app_settings, "CHAT_LEGACY_MAX_CONVERSATION_ID", 0)
+    response = await client.get("/api/chat/list")
+    assert response.status_code == 200
+    assert {item["id"] for item in response.json()} == {1, 3}
+    assert all(
+        item["is_restricted"] is False and item["title"] != "Restricted conversation"
+        for item in response.json()
+    )

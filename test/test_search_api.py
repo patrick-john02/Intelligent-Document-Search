@@ -19,7 +19,7 @@ from api.models.base import Base
 from api.views import search
 
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.security_db]
 PREFIX = "/api/search"
 NOW = datetime(2026, 11, 2, 9, 15)
 QUERY = "municipal penalties"
@@ -91,6 +91,12 @@ async def _seed(db):
             "document_tag_assignments", document_id=1, document_tag_id=tag_id,
             confidence_score=confidence, created_at=NOW,
         )
+
+    # API writes after synthetic rows must start above the manually inserted identifiers.
+    for table in ("documents", "document_version", "document_category"):
+        await db.execute(text(
+            f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), (SELECT max(id) FROM {table}))"
+        ))
 
 
 @pytest.fixture

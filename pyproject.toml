@@ -62,3 +62,7 @@ dev = [
 
 [tool.uv.sources]
 depicdocs = { git = "https://github.com/patrick-john02/DepicDocs.git" }
+
+[tool.pytest.ini_options]
+addopts = "--strict-markers"
+markers = ["security_db: mandatory PostgreSQL security acceptance test"]

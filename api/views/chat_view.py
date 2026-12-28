@@ -14,7 +14,10 @@ from langchain_core.messages import HumanMessage, ToolMessage, AIMessage
 from langchain_core.callbacks import get_usage_metadata_callback
 from langgraph.errors import GraphRecursionError
 
-from tools.access.permissions import get_user_clearance_levels, clearance_filter, current_allowed_clearance, current_target_doc_ids
+from tools.access.permissions import (
+    current_access_principal, current_allowed_clearance, current_target_doc_ids,
+    principal_for, readable_documents_filter,
+)
 from tools.mcp_client import current_mcp_subject
 from api.models.document import DocumentModel, DocumentVersion
 
@@ -40,6 +43,7 @@ from api.schema.chat_schema import (
 from api.models.enums.conv import TaskType
 
 from api.models.users import Users
+from core.configurations import app_settings
 from core.dependencies import get_db, SessionLocal
 from core.security import get_current_active_user
 
@@ -52,6 +56,34 @@ logger=logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["Chat App"])
 
 
+RESTRICTED_TITLE = "Restricted conversation"
+RESTRICTED_MESSAGE = "This message is restricted following a security update."
+RESTRICTED_REPORT_TITLE = "Restricted report"
+RESTRICTED_CONVERSATION_DETAIL = (
+    "This conversation is restricted following a security update. Start a new conversation to continue."
+)
+
+
+def is_legacy_conversation(conversation_id: int) -> bool:
+    boundary = app_settings.CHAT_LEGACY_MAX_CONVERSATION_ID
+    return boundary is None or conversation_id <= boundary
+
+
+def _require_writable_conversation(conversation_id: int) -> None:
+    if is_legacy_conversation(conversation_id):
+        raise HTTPException(status_code=409, detail=RESTRICTED_CONVERSATION_DETAIL)
+
+
+def _restricted_messages(messages: Sequence[ChatMessages]) -> list[ChatMessagesResponse]:
+    return [
+        ChatMessagesResponse(
+            id=message.id, sender_type=message.sender_type, content=RESTRICTED_MESSAGE,
+            task_type=message.task_type, created_at=message.created_at,
+        )
+        for message in messages
+    ]
+
+
 @router.get("/mentionable-documents", status_code=status.HTTP_200_OK, response_model=list[MentionableDocumentOut])
 async def mentionable_documents(
     q: str | None = Query(default=None, max_length=100, description="Search in title, file name, department, type"),
@@ -61,18 +93,15 @@ async def mentionable_documents(
 ):
     """Documents the user can target with "@" in chat.
 
-    Same visibility rule as the attachment check in _prepare_turn (not deleted + within the user's
-    clearance), so anything picked here is accepted when sent. Only current, indexed versions:
+    Same authorization rule as the attachment check in _prepare_turn. Only current, indexed versions:
     the agents can't read a document that hasn't finished processing.
     """
-    levels = [lvl.lower() for lvl in get_user_clearance_levels(current_user)]
 
     query = (
         select(DocumentModel, DocumentVersion)
         .join(DocumentVersion, DocumentVersion.document_id == DocumentModel.id)
         .where(
-            DocumentModel.is_deleted.is_(False),
-            clearance_filter(levels),
+            readable_documents_filter(current_user),
             DocumentVersion.is_current.is_(True),
             DocumentVersion.status == "indexed",
         )
@@ -121,7 +150,14 @@ async def conversation_lists(
     ).order_by(Conversation.created_at.desc(), Conversation.id.desc())
 
     result = await db.execute(query)
-    return result.scalars().all()
+    responses = []
+    for conversation in result.scalars():
+        response = ConversationsResponse.model_validate(conversation)
+        if is_legacy_conversation(conversation.id):
+            response.title = RESTRICTED_TITLE
+            response.is_restricted = True
+        responses.append(response)
+    return responses
 
 
 
@@ -142,7 +178,7 @@ async def _require_conversation_owner(
 async def _messages_with_citations(
     db: AsyncSession,
     messages: Sequence[ChatMessages],
-    allowed_levels: list[str],
+    current_user: Users,
 ) -> list[ChatMessagesResponse]:
     message_ids = [message.id for message in messages if message.sender_type == "assistant"]
     citations: dict[int, list[ChatCitationResponse]] = defaultdict(list)
@@ -161,8 +197,7 @@ async def _messages_with_citations(
             .join(DocumentModel, DocumentModel.id == DocumentVersion.document_id)
             .where(
                 ChatMessageSources.message_id.in_(message_ids),
-                DocumentModel.is_deleted.is_(False),
-                clearance_filter(allowed_levels),
+                readable_documents_filter(current_user),
             )
             .order_by(ChatMessageSources.id)
         )
@@ -190,7 +225,9 @@ async def view_chats(
         .order_by(ChatMessages.created_at.asc(), ChatMessages.id.asc())
     )
     messages = (await db.scalars(query)).all()
-    return await _messages_with_citations(db, messages, get_user_clearance_levels(current_user))
+    if is_legacy_conversation(conversation_id):
+        return _restricted_messages(messages)
+    return await _messages_with_citations(db, messages, current_user)
 
 
 @router.get("/{conversation_id}/messages", response_model=PaginatedChatMessagesResponse)
@@ -212,9 +249,16 @@ async def list_conversation_messages(
     rows = (await db.scalars(query.order_by(ChatMessages.id.desc()).limit(limit + 1))).all()
     has_more = len(rows) > limit
     page = rows[:limit]
+    legacy = is_legacy_conversation(conversation_id)
+    items = (
+        _restricted_messages(page[::-1])
+        if legacy
+        else await _messages_with_citations(db, page[::-1], current_user)
+    )
     return PaginatedChatMessagesResponse(
-        items=await _messages_with_citations(db, page[::-1], get_user_clearance_levels(current_user)),
+        items=items,
         has_more=has_more,
+        is_restricted=legacy,
         next_cursor=page[-1].id if has_more else None,
     )
 
@@ -345,7 +389,7 @@ async def list_conversation_messages(
 #         "conversation_id": conversation.id,
 #         "chat": ChatMessagesResponse.model_validate(user_message),
 #         "assistant_message": ChatMessagesResponse.model_validate(assistant_message),
-#         "sources": sources,
+#         "sources": _authorized_source_artifacts(sources, assistant_message.citations),
 #     }
 
 
@@ -413,24 +457,10 @@ def _sse(event:str, data:dict)->str:
 
 #Everything that must happen BEFORE the agent runs, shared by /talk and /talk/stream.
 async def _prepare_turn(payload:ChatSchema, db:AsyncSession, current_user:Users):
-    allowed_levels = [lvl.lower() for lvl in get_user_clearance_levels(current_user)]
+    principal = principal_for(current_user)
     attachment_ids = list(dict.fromkeys(payload.attachment_ids or []))
 
-    if attachment_ids:
-        found=(await db.execute(
-            select(DocumentModel.id).where(
-                DocumentModel.id.in_(attachment_ids),
-                DocumentModel.is_deleted.is_(False),
-                clearance_filter(allowed_levels),
-            )
-        )).scalars().all()
-        if len(found) != len(attachment_ids):
-               raise HTTPException(
-                   status_code=status.HTTP_404_NOT_FOUND,
-                   detail="One or more attachments were not found."
-               )
-
-    if payload.conversation_id:
+    if payload.conversation_id is not None:
         conversation = (await db.execute(
             select(Conversation).where(
                 Conversation.id == payload.conversation_id,
@@ -442,13 +472,31 @@ async def _prepare_turn(payload:ChatSchema, db:AsyncSession, current_user:Users)
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Conversation not found"
             )
-    else:
+        _require_writable_conversation(conversation.id)
+
+    if attachment_ids:
+        found=(await db.execute(
+            select(DocumentModel.id).where(
+                DocumentModel.id.in_(attachment_ids),
+                readable_documents_filter(current_user),
+            )
+        )).scalars().all()
+        if len(found) != len(attachment_ids):
+               raise HTTPException(
+                   status_code=status.HTTP_404_NOT_FOUND,
+                   detail="One or more attachments were not found."
+               )
+
+    if payload.conversation_id is None:
         conversation = Conversation(
             title=payload.title or (payload.content[:30] + "..."),
             user_id=current_user.id,
             created_at=datetime.now(timezone.utc).replace(tzinfo=None),
         )
         db.add(conversation)
+        await db.flush()
+        if app_settings.CHAT_LEGACY_MAX_CONVERSATION_ID is not None:
+            _require_writable_conversation(conversation.id)
         await db.commit()
         await db.refresh(conversation)
 
@@ -481,7 +529,7 @@ async def _prepare_turn(payload:ChatSchema, db:AsyncSession, current_user:Users)
         "recursion_limit": 20, #guardrail: max 20 graph steps per request
     }
 
-    return conversation, user_message, initial_state, config, allowed_levels
+    return conversation, user_message, initial_state, config, principal
 
 SourceId = Annotated[int, Field(gt=0, le=2_147_483_647)]
 SourcePage = Annotated[int, Field(ge=0, le=2_147_483_647)]
@@ -494,11 +542,31 @@ class _CitationArtifact(BaseModel):
     score: FiniteFloat | None = None
 
 
+def _authorized_source_artifacts(
+    sources: list[dict], citations: list[ChatCitationResponse],
+) -> list[dict]:
+    visible_versions = {(citation.document_id, citation.version_id) for citation in citations}
+    visible_documents = {citation.document_id for citation in citations}
+    result = []
+    for source in sources:
+        try:
+            reference = _CitationArtifact.model_validate(source)
+        except ValidationError:
+            continue
+        if reference.document_version_id is None:
+            allowed = reference.document_id in visible_documents
+        else:
+            allowed = (reference.document_id, reference.document_version_id) in visible_versions
+        if allowed:
+            result.append(source)
+    return result
+
+
 async def _add_message_citations(
     db: AsyncSession,
     message: ChatMessages,
     sources: list[dict],
-    allowed_levels: list[str],
+    current_user: Users,
 ) -> None:
     candidates: list[_CitationArtifact] = []
     for source in sources:
@@ -523,8 +591,7 @@ async def _add_message_citations(
         )
         .join(DocumentModel, DocumentModel.id == DocumentVersion.document_id)
         .where(
-            DocumentModel.is_deleted.is_(False),
-            clearance_filter(allowed_levels),
+            readable_documents_filter(current_user),
             or_(
                 DocumentVersion.id.in_(version_ids),
                 DocumentVersion.document_id.in_(document_ids)
@@ -575,7 +642,7 @@ async def _save_assistant_message(
     tokens_used: int,
     *,
     citation_sources: list[dict],
-    allowed_levels: list[str],
+    current_user: Users,
 ) -> ChatMessagesResponse:
     msg = ChatMessages(
         conversation_id=conversation_id,
@@ -588,9 +655,9 @@ async def _save_assistant_message(
     db.add(msg)
     await db.flush()
     if citation_sources:
-        await _add_message_citations(db, msg, citation_sources, allowed_levels)
+        await _add_message_citations(db, msg, citation_sources, current_user)
         await db.flush()
-        response, = await _messages_with_citations(db, [msg], allowed_levels)
+        response, = await _messages_with_citations(db, [msg], current_user)
     else:
         response = ChatMessagesResponse.model_validate(msg)
     await db.commit()
@@ -605,9 +672,10 @@ async def talk_to_ai(
     db: AsyncSession = Depends(get_db),
     current_user: Users = Depends(get_current_active_user),
 ):
-    conversation, user_message, initial_state, config, allowed_levels = await _prepare_turn(payload, db, current_user)
+    conversation, user_message, initial_state, config, principal = await _prepare_turn(payload, db, current_user)
 
-    token = current_allowed_clearance.set(allowed_levels)
+    access_token = current_access_principal.set(principal)
+    token = current_allowed_clearance.set(list(principal.levels))
     subject_token = current_mcp_subject.set(str(initial_state["user_id"]))
     target_token = current_target_doc_ids.set(initial_state["target_ids"] or None)   # @-targets enforced in tools
     sources: list[dict] = []
@@ -615,6 +683,7 @@ async def talk_to_ai(
     usage_cb = None
     finalized = False
     try:
+        assert tuple(current_allowed_clearance.get() or ()) == principal.levels
         async with asyncio.timeout(AGENT_TIMEOUT_SECONDS):
             with get_usage_metadata_callback() as usage_cb:   # counts supervisor + specialists
                 agent_output = await agent_app.ainvoke(initial_state, config=config)
@@ -641,6 +710,7 @@ async def talk_to_ai(
         current_mcp_subject.reset(subject_token)
         current_target_doc_ids.reset(target_token)
         current_allowed_clearance.reset(token)
+        current_access_principal.reset(access_token)
 
     tokens_used = _total_tokens(usage_cb)
     _log_turn_tokens(conversation.id, usage_cb, finalized)
@@ -650,7 +720,7 @@ async def talk_to_ai(
         ai_content,
         tokens_used,
         citation_sources=citation_sources,
-        allowed_levels=allowed_levels,
+        current_user=current_user,
     )
 
     return {
@@ -658,7 +728,7 @@ async def talk_to_ai(
         "conversation_id": conversation.id,
         "chat": ChatMessagesResponse.model_validate(user_message),
         "assistant_message": assistant_message,
-        "sources": sources,
+        "sources": _authorized_source_artifacts(sources, assistant_message.citations),
         "tokens_used": tokens_used,
     }
 
@@ -672,12 +742,13 @@ async def talk_to_ai_stream(
 ):
     # validation + saving the user message happen BEFORE streaming,
     # so a bad attachment/conversation is still a normal 404
-    conversation, user_message, initial_state, config, allowed_levels = await _prepare_turn(payload, db, current_user)
+    conversation, user_message, initial_state, config, principal = await _prepare_turn(payload, db, current_user)
     conversation_id = conversation.id
     user_message_out = ChatMessagesResponse.model_validate(user_message).model_dump(mode="json")
 
     async def event_stream():
-        token = current_allowed_clearance.set(allowed_levels)
+        access_token = current_access_principal.set(principal)
+        token = current_allowed_clearance.set(list(principal.levels))
         subject_token = current_mcp_subject.set(str(initial_state["user_id"]))
         target_token = current_target_doc_ids.set(initial_state["target_ids"] or None)   # @-targets enforced in tools
         final_text, streamed_text, sources, usage_cb = "", "", [], None
@@ -688,6 +759,7 @@ async def talk_to_ai_stream(
         tokens_used = 0
 
         try:
+            assert tuple(current_allowed_clearance.get() or ()) == principal.levels
             yield _sse("meta", {"conversation_id": conversation_id, "chat": user_message_out})
 
             try:
@@ -739,6 +811,7 @@ async def talk_to_ai_stream(
                 current_mcp_subject.reset(subject_token)
                 current_target_doc_ids.reset(target_token)
                 current_allowed_clearance.reset(token)
+                current_access_principal.reset(access_token)
             except ValueError:
                 pass  # generator closed from another context (client disconnected)
 
@@ -759,7 +832,7 @@ async def talk_to_ai_stream(
                             ai_content,
                             tokens_used,
                             citation_sources=citation_sources,
-                            allowed_levels=allowed_levels,
+                            current_user=current_user,
                         )
                 except Exception:
                     logger.exception("[Chat/stream] Could not save the reply (conversation_id=%s)", conversation_id)
@@ -769,7 +842,7 @@ async def talk_to_ai_stream(
             yield _sse("done", {
                 "assistant_message": assistant_message.model_dump(mode="json"),
                 "content": ai_content,
-                "sources": sources,
+                "sources": _authorized_source_artifacts(sources, assistant_message.citations),
                 "tokens_used": tokens_used,
             })
         else:
@@ -807,6 +880,7 @@ async def update_conversation(
             detail="Conversation not Found"
         )
         
+    _require_writable_conversation(update_conv.id)
     update_conv.title = payload.title
 
     await db.commit()
@@ -838,6 +912,7 @@ async def delete_conversation(
             detail="Conversation Not Found"
         )
         
+    _require_writable_conversation(delete_conv.id)
     await db.delete(delete_conv)
     await db.commit()
     
@@ -872,6 +947,7 @@ async def users_feedback(
             detail ="Message not found bor access denied"
         )
 
+    _require_writable_conversation(feedback.conversation_id)
     if payload.user_rating is not None:
         feedback.user_rating = payload.user_rating
     if payload.is_helpful is not None:
@@ -904,6 +980,7 @@ async def create_generated_report(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Conversation not found"
         )
+    _require_writable_conversation(conversation.id)
     new_report = GeneratedReports(
         title=payload.title,
         report_type=payload.report_type,
@@ -945,4 +1022,14 @@ async def generated_reports(
     ).order_by(GeneratedReports.id.desc())
     
     result = await db.execute(query)
-    return result.scalars().all()
+    reports = result.scalars().all()
+    if not is_legacy_conversation(conversation_id):
+        return reports
+
+    return [
+        ReportResponseSchema.model_validate(report).model_copy(update={
+            "title": RESTRICTED_REPORT_TITLE,
+            "report_content": RESTRICTED_MESSAGE,
+        })
+        for report in reports
+    ]

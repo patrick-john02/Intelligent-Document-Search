@@ -16,7 +16,7 @@ from mcp import Client
 from pydantic import BaseModel, FiniteFloat
 
 from core.configurations import app_settings
-from tools.access.permissions import current_allowed_clearance, current_target_doc_ids
+from tools.access.permissions import current_access_principal, current_allowed_clearance, current_target_doc_ids
 from tools.documents.search import SEARCH_UNAVAILABLE_MESSAGE
 
 logger = logging.getLogger(__name__)
@@ -44,9 +44,14 @@ def archive_client() -> Client:
     user = current_mcp_subject.get()
     levels = current_allowed_clearance.get()
     targets = current_target_doc_ids.get()
+    principal = current_access_principal.get()
     path = app_settings.MCP_PRIVATE_KEY_FILE
-    if not user or not levels or not path:
+    if principal is not None and not principal.read_all:
+        raise ValueError("MCP archive requires an explicit records read-all grant")
+    if principal is None or user != str(principal.user_id) or not levels or not path:
         raise ValueError("Missing MCP identity or signing configuration")
+    if tuple(level.lower() for level in levels) != principal.levels:
+        raise ValueError("MCP clearance does not match the authenticated principal")
     url = urlsplit(app_settings.MCP_URL)
     if url.scheme != "https" and not (
         url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"}

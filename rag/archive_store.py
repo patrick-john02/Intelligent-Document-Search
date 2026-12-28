@@ -3,24 +3,35 @@ from __future__ import annotations
 from datetime import datetime
 
 from sqlalchemy import select, update
+from sqlalchemy.orm import selectinload
 
 from api.models.agents_tasks import AgentExecutions
 from api.models.document import ArchiveProposal as ArchiveProposalRow, DocumentVersion
 from api.models.enums.docs import ProposalStatus
+from api.models.users import SystemRole, Users
 from core.dependencies import SessionLocal
-from tools.access.permissions import get_user_clearance_levels
+from tools.access.permissions import AccessPrincipal, principal_for
 
 AGENT_NAME = "alon"
 TASK_TYPE = "archive_review"
 
 
 
-#clearance levels of the user who uploaded this version.
-async def get_uploader_clearance(document_version_id: int)->list[str]:
+async def get_uploader_principal(document_version_id: int) -> AccessPrincipal | None:
+    """Load the active uploader and their explicit grants for archive review."""
     async with SessionLocal() as session:
-        version = await session.get(DocumentVersion, document_version_id)
-        uploader = version.uploaded_by if version else None # lazy="selectin" on the model
-        return [lvl.lower() for lvl in get_user_clearance_levels(uploader)]
+        uploader = await session.scalar(
+            select(Users)
+            .join(DocumentVersion, DocumentVersion.uploaded_by_id == Users.id)
+            .where(DocumentVersion.id == document_version_id, Users.is_active.is_(True))
+            .options(selectinload(Users.system_role).selectinload(SystemRole.role_permissions))
+        )
+        return principal_for(uploader) if uploader is not None else None
+
+
+async def get_uploader_clearance(document_version_id: int) -> list[str]:
+    principal = await get_uploader_principal(document_version_id)
+    return list(principal.levels) if principal is not None else []
 
 
 async def save_alon_result(document_version_id:int, result)->int:

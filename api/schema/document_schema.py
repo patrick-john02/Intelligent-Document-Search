@@ -18,7 +18,6 @@ class CreatedBySchema(BaseModel):
 class DocumentVersionSchema(BaseModel):
     id: int
     document_id: int
-    storage_path: str
     file_name: str
     file_extension: str
     file_size: int

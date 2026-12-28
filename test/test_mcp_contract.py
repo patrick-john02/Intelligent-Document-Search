@@ -7,7 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.security_db]
 
 # Ordered column names and PostgreSQL type names are the v1 wire contract.
 VIEWS = {
@@ -142,7 +142,10 @@ async def _seed(db):
 
 async def test_synthetic_contract_rows(reader):
     # Opt into the owner fixture only with both test URLs. Roll back all rows.
-    engine = create_async_engine(os.environ["TEST_DATABASE_URL"])
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("requires TEST_DATABASE_URL for disposable PostgreSQL")
+    engine = create_async_engine(url)
     try:
         async with engine.connect() as db:
             identity = text("SELECT current_database(), inet_server_addr(), inet_server_port()")

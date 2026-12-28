@@ -176,7 +176,8 @@ def dashboard(monkeypatch):
     with Session(engine) as session:
         _seed(session)
         caller = SimpleNamespace(
-            id=1, system_role_id=1, is_superuser=False, system_role=None
+            id=1, system_role_id=1, is_superuser=False,
+            system_role=SimpleNamespace(role_permissions=[SimpleNamespace(permission_name="documents:read_all")]),
         )
 
         async def db_override():
@@ -248,7 +249,19 @@ async def test_visibility_queue_counts_and_ingestion_status(dashboard):
         categories = (await client.get(PREFIX + "/category-distribution")).json()
         assert {row["category_id"]: row["count"] for row in categories} == {1: 3, 2: 1}
         review = (await client.get(PREFIX + "/review-summary")).json()
-        assert review["failed_archiving"] == 1
+        assert review == {
+            "pending_archive_review": 1, "failed_archiving": 0, "classification_review": 1,
+            "text_review": 1, "total_needing_attention": 1,
+        }
+
+        caller.system_role = SimpleNamespace(
+            role_permissions=[SimpleNamespace(permission_name=grant) for grant in ("documents:read_all", "documents:write")],
+        )
+        review = (await client.get(PREFIX + "/review-summary")).json()
+        assert review == {
+            "pending_archive_review": 1, "failed_archiving": 1, "classification_review": 1,
+            "text_review": 1, "total_needing_attention": 2,
+        }
         assert review["total_needing_attention"] == 2
 
 

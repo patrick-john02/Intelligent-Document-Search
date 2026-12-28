@@ -29,6 +29,7 @@ class PaginatedChatMessagesResponse(BaseModel):
     items: list[ChatMessagesResponse]
     has_more: bool
     next_cursor: int | None
+    is_restricted: bool = False
 
 
 class ConversationsResponse(BaseModel):
@@ -36,6 +37,7 @@ class ConversationsResponse(BaseModel):
     title: str
     user_id: int
     created_at: datetime
+    is_restricted: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 

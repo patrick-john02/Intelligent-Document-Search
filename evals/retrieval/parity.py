@@ -204,6 +204,7 @@ async def seed(execute, password):
     execute("ALTER TYPE document_enum ADD VALUE IF NOT EXISTS 'public'")
     execute("""
         INSERT INTO system_role (id,name) VALUES (1,'test');
+        INSERT INTO role_permissions (role_id, permission_name) VALUES (1,'documents:read_all');
         INSERT INTO users (id,username,password,first_name,middle_name,last_name,email,birth_date,position,
         employee_number,office,division,account_status,is_active,is_superuser,system_role_id,created_at)
         VALUES (1,'test','synthetic','Test','','User','test@example.test',current_date,
@@ -334,8 +335,17 @@ def server(reader, digest, public_key):
 
 
 async def compare():
+    from dataclasses import replace
+    from test.access_helpers import as_test_user
+
+    async with as_test_user(1) as principal:
+        await _compare(principal, replace(principal, levels=("public",)))
+
+
+async def _compare(principal, public_principal):
     from tools.registry import LOCAL_RESEARCH_TOOLS, RESEARCH_TOOLS
     from tools.access.permissions import (
+        current_access_principal,
         current_allowed_clearance,
         current_target_doc_ids,
     )
@@ -343,11 +353,13 @@ async def compare():
     from mcp import Client
     from core.configurations import app_settings
 
-    current_mcp_subject.set("1")
-    current_allowed_clearance.set(["public"])
+    current_mcp_subject.set(str(principal.user_id))
+    token = current_access_principal.set(public_principal)
+    levels_token = current_allowed_clearance.set(list(public_principal.levels))
     assert (await comparison_input("file8.pdf"))[0] == FIXTURES[7][0]
     assert await comparison_input("9") == ("", "")
-    current_allowed_clearance.set(["public", "internal"])
+    current_allowed_clearance.reset(levels_token)
+    current_access_principal.reset(token)
     assert (await comparison_input(FIXTURES[1][0]))[0] == FIXTURES[1][0]
     local = {t.name: t for t in LOCAL_RESEARCH_TOOLS}
     remote = {t.name: t for t in RESEARCH_TOOLS}

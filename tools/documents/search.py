@@ -2,6 +2,7 @@ import asyncio
 import logging
 import re
 from contextvars import ContextVar
+from dataclasses import replace
 from typing import Optional, List, Dict, Any
 from sqlalchemy import text
 from core.dependencies import deps, SessionLocal
@@ -13,7 +14,9 @@ from api.models.users import Users
 from api.models.enums.docs import ClearanceLevel, get_subordinate_clearance_levels
 from tools.access.permissions import (
     active_clearance_levels,
+    current_access_principal,
     current_allowed_clearance,
+    principal_sql_clause,
     get_user_clearance_levels,
     scope_to_targets,
 )
@@ -75,19 +78,25 @@ async def resolve_authorized_version_ids(
     If the user lacks authorization or no versions match, returns an empty list, immediately
     blocking any downstream search.
     """
-    normalized_levels = [lvl.lower() for lvl in allowed_clearance_levels]
+    principal = current_access_principal.get()
+    if principal is None:
+        return []
+    requested = {level.lower() for level in allowed_clearance_levels}
+    principal = replace(principal, levels=tuple(level for level in principal.levels if level in requested))
+    if not principal.levels:
+        return []
+    access_clause, access_params = principal_sql_clause(principal)
 
-    sql = """
+    sql = f"""
         SELECT dv.id
         FROM document_version dv
         JOIN documents d ON dv.document_id = d.id
-        WHERE d.is_deleted = false
+        WHERE ({access_clause})
           AND dv.status = 'indexed'
-          AND lower(d.clearance_level::text) = ANY(:levels)
           AND (:include_historical = true OR dv.is_current = true)
     """
     params: dict[str, Any] = {
-        "levels": normalized_levels,
+        **access_params,
         "include_historical": include_historical,
     }
 

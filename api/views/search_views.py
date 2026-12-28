@@ -10,11 +10,11 @@ from zoneinfo import ZoneInfo
 from typing import Annotated
 
 from api.models.document import DocumentModel, DocumentVersion
-from api.models.enums.docs import ClearanceLevel
 from api.models.users import Users
 from api.schema.document_schema import DocumentSchema
 from core.dependencies import get_db
-from core.security import get_current_active_user, get_user_permissions
+from core.security import get_current_active_user
+from tools.access.permissions import readable_documents_filter
 
 manila_tz = ZoneInfo("Asia/Manila")
 logger = logging.getLogger(__name__)
@@ -40,24 +40,8 @@ async def search_document(
     current_user: Users = Depends(get_current_active_user),
 ):
     logger.info("legacy /documents/search called", extra={"user_id": current_user.id})
-    permission = get_user_permissions(current_user)
-    
-    query = select(DocumentModel).where(DocumentModel.is_deleted.is_(False))
-    
-    is_admin = "*" in permission or "documents:read_all" in permission
-    is_owner = "documents:read_public" in permission
-    
-    if not is_admin:
-        if is_owner:
-            query = query.where(
-                or_(
-                    DocumentModel.created_by_id == current_user.id,
-                    DocumentModel.clearance_level == ClearanceLevel.PUBLIC
-                )
-            )
-        else:
-            query = query.where(DocumentModel.created_by_id == current_user.id)
-    
+    query = select(DocumentModel).where(readable_documents_filter(current_user))
+
     if q:
         query = query.where(
             or_(

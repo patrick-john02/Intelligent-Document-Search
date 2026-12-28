@@ -82,3 +82,16 @@ def test_unchanged_clearance_is_allowed():
 
 def test_unset_principal_filter_denies_access():
     assert access.active_document_filter().compare(false())
+
+
+def test_read_all_filter_retains_clearance_predicate():
+    from sqlalchemy import select
+    from sqlalchemy.dialects.postgresql import dialect
+
+    principal = access.principal_for(user("documents.read_all"))
+    statement = select(access.DocumentModel.id).where(access.principal_document_filter(principal))
+    compiled = statement.compile(dialect=dialect())
+    assert principal.read_all
+    assert "lower(CAST(documents.clearance_level AS VARCHAR)) IN" in str(compiled)
+    assert list(compiled.params.values()) == [["public", "internal"]]
+    assert "documents.created_by_id" not in str(compiled)

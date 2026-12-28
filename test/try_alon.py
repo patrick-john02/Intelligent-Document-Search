@@ -26,7 +26,7 @@ async def main(version_id: int, save: bool, reclassify: bool, fast_path: bool) -
     levels = await get_uploader_clearance(version_id)   # same clearance the pipeline uses
     print(f"Uploader clearance: {levels}")
 
-    result = await run_alon(document_version_id=version_id, clearance_levels=levels)
+    result = await run_alon(document_version_id=version_id)
 
     print(f"\nModel: {result.model_name}")
     print(f"Time: {result.elapsed_ms / 1000:.1f}s | Tokens: {result.tokens_used}")

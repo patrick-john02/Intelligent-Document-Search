@@ -9,7 +9,7 @@ from api.models.document import DocumentModel, DocumentVersion
 from core.dependencies import SessionLocal, deps
 from rag.dedup import default_duplicate_detector
 from tools.analysis.fetch import resolve_document_content
-from tools.access.permissions import clearance_filter, active_clearance_levels
+from tools.access.permissions import active_document_filter, active_clearance_levels
 from tools.documents.search import resolve_authorized_version_ids
 
 
@@ -61,7 +61,7 @@ async def check_hash_duplicates(
                 .join(DocumentVersion.document)
                 .where(
                     DocumentVersion.checksum == checksum,
-                    DocumentModel.is_deleted.is_(False), clearance_filter(),
+                    active_document_filter(),
                     
                 )
                 .options(selectinload(DocumentVersion.document))
@@ -106,7 +106,7 @@ async def check_algorithmic_duplicates(
         async with SessionLocal() as session:
             stmt = (
                 select(DocumentModel)
-                .where(DocumentModel.is_deleted.is_(False), clearance_filter())
+                .where(active_document_filter())
                 .options(selectinload(DocumentModel.versions))
             )
             if exclude_document_id:

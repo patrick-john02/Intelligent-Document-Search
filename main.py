@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import FastAPI
 from fastapi_pagination import add_pagination
 from fastapi.middleware.cors import CORSMiddleware
@@ -5,6 +7,7 @@ from contextlib import asynccontextmanager
 
 
 from core.configurations import app_settings
+from core.file_storage import install_upload_limit
 from core.openapi_categories import setup_category_dropdown
 from agents.checkpointer import init_checkpointer, close_checkpointer
 
@@ -25,6 +28,8 @@ from api.views.admin import (
 
 @asynccontextmanager
 async def lifespan(app:FastAPI):
+    if app_settings.CHAT_LEGACY_MAX_CONVERSATION_ID is None:
+        logging.getLogger(__name__).error("CHAT_LEGACY_MAX_CONVERSATION_ID is unset. Conversation history is restricted.")
     await init_checkpointer()
     yield
     await close_checkpointer()
@@ -58,3 +63,4 @@ app.include_router(archive_review_views.router, prefix="/api")
 
 add_pagination(app)
 setup_category_dropdown(app)
+install_upload_limit(app, app_settings.MAX_UPLOAD_BYTES)

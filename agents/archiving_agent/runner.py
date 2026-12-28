@@ -29,7 +29,8 @@ from langgraph.errors import GraphRecursionError
 
 from core.configurations import chat_model
 from rag.classification.labels import DOC_TYPES
-from tools.access.permissions import current_allowed_clearance
+from rag.archive_store import get_uploader_principal
+from tools.access.permissions import current_access_principal, current_allowed_clearance
 from tools.archiving.archive_tools import (
     LOW_OCR_THRESHOLD,
     ArchiveDossier,
@@ -227,16 +228,20 @@ async def _format_proposal(findings: str) -> ArchiveProposal:
 
 async def run_alon(
     document_version_id: int,
-    clearance_levels: list[str],
     *,
     allow_fast_path: bool = True,
 ) -> AlonResult:
     started = time.perf_counter()
+    principal = await get_uploader_principal(document_version_id)
+    if principal is None:
+        return AlonResult(proposal=None, error="No active archive uploader")
+    access_token = current_access_principal.set(principal)
     version_token = current_archive_version_id.set(document_version_id)
-    clearance_token = current_allowed_clearance.set([lvl.lower() for lvl in clearance_levels])
+    clearance_token = current_allowed_clearance.set(list(principal.levels))
 
     usage_cb, tool_calls, findings = None, [], ""
     try:
+        assert tuple(current_allowed_clearance.get() or ()) == principal.levels
         # Stage 1: Deterministic pre-fetch (0 LLM tokens)
         dossier = await build_archive_dossier(document_version_id)
 
@@ -289,6 +294,7 @@ async def run_alon(
     finally:
         current_archive_version_id.reset(version_token)
         current_allowed_clearance.reset(clearance_token)
+        current_access_principal.reset(access_token)
 
     return AlonResult(
         proposal=None,

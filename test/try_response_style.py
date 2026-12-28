@@ -7,8 +7,7 @@ import uuid
 from langchain_core.callbacks import get_usage_metadata_callback
 from langchain_core.messages import AIMessage, HumanMessage
 
-from api.models.enums.docs import CLEARANCE_ORDER
-from tools.access.permissions import current_allowed_clearance
+from test.access_helpers import as_test_user
 
 
 CASES = (
@@ -23,13 +22,12 @@ CASES = (
 )
 
 
-async def main() -> None:
+async def main(user_id: int) -> None:
     from agents.checkpointer import checkpointer_pool
     from agents.graph import app
 
-    token = current_allowed_clearance.set(list(CLEARANCE_ORDER))
     failures = 0
-    try:
+    async with as_test_user(user_id):
         async with checkpointer_pool:
             await checkpointer_pool.wait()
             for number, (question, expected) in enumerate(CASES, start=1):
@@ -50,8 +48,6 @@ async def main() -> None:
                 except Exception as error:
                     failures += 1
                     print(f"Evaluation failed: {type(error).__name__}")
-    finally:
-        current_allowed_clearance.reset(token)
 
     print(f"\nReview all {len(CASES) - failures} completed answers for format, language, and citations.")
     if failures:
@@ -65,6 +61,8 @@ if __name__ == "__main__":
         action="store_true",
         help="Confirm the configured archive contains only non-confidential test documents.",
     )
-    if not parser.parse_args().synthetic_archive:
+    parser.add_argument("user_id", type=int, help="Active user ID in the synthetic archive")
+    args = parser.parse_args()
+    if not args.synthetic_archive:
         parser.error("This eval uses hosted models. Confirm the test archive with --synthetic-archive.")
-    asyncio.run(main())
+    asyncio.run(main(args.user_id))

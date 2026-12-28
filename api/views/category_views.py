@@ -1,8 +1,9 @@
 from fastapi import(
-    APIRouter, Depends, HTTPException, status, Form
+    APIRouter, Depends, HTTPException, status, Form, Response
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from datetime import datetime
 from core.dependencies import get_db
 from zoneinfo import ZoneInfo
@@ -13,17 +14,25 @@ from api.schema.document_schema import(
 )
 
 from api.models.users import Users
-from api.models.document import DocumentCategory
+from api.models.document import DocumentCategory, DocumentModel
 from core.security import(
     get_current_active_user,
     get_user_permissions
 )
 
 
+from tools.access.permissions import MANAGE_CATEGORIES, has_permission
+
+
 manila_tz = ZoneInfo("Asia/Manila")
 
 router = APIRouter(prefix='/categories', tags=["Category Management"])
 
+
+
+def _require_category_write(user: Users) -> None:
+    if not has_permission(get_user_permissions(user), MANAGE_CATEGORIES):
+        raise HTTPException(status_code=403, detail="You do not have permission to manage categories")
 
 
 @router.get("/list", status_code=status.HTTP_200_OK, response_model=list[CategorySchema])
@@ -45,6 +54,7 @@ async def create_category(
     db: AsyncSession = Depends(get_db),
     current_user: Users=Depends(get_current_active_user)
 ):
+    _require_category_write(current_user)
     query = select(DocumentCategory).where(DocumentCategory.name==name)
     
     result = await db.execute(query)
@@ -70,6 +80,7 @@ async def update_category(
     db:AsyncSession=Depends(get_db),
     current_user: Users = Depends(get_current_active_user)
 ):
+    _require_category_write(current_user)
     query = select(DocumentCategory).where(
         DocumentCategory.id == category_id,
     )
@@ -95,6 +106,7 @@ async def delete_category(
     current_user: Users = Depends(get_current_active_user)
 ):
     
+    _require_category_write(current_user)
     query = select(DocumentCategory).where(
         DocumentCategory.id == category_id
     )
@@ -105,9 +117,17 @@ async def delete_category(
     if not delete_category:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Category doesn't exist")
     
+    in_use = await db.scalar(select(DocumentModel.id).where(DocumentModel.document_category_id == category_id).limit(1))
+    if in_use is not None:
+        raise HTTPException(status_code=409, detail="Category is in use")
+
     await db.delete(delete_category)
-    await db.commit()
-    
-    return {"message": "Category deleted successfully" , "id": category_id}
-    
-    
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        if getattr(exc.orig, "sqlstate", None) != "23503":
+            raise
+        raise HTTPException(status_code=409, detail="Category is in use") from exc
+
+    return Response(status_code=204)
