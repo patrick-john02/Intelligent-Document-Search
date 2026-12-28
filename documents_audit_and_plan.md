@@ -1,10 +1,11 @@
 # Documents Module — Audit & Implementation Plan
 
-- **Revision:** 4.2 (2026-12-28)
-- **Baseline:** `main` @ `5a81ecb`
+- **Revision:** 4.3 (2026-12-28)
+- **Defect-reproduction baseline:** `5a81ecb`
+- **Implementation baseline:** `ad6e1db` (PR #10)
 - **Status:**
-  - **Phase 0 implementation authorized.** The legacy-chat containment risk is **resolved** by migration-free containment (P0.13), including the limited UI exception (Part B2). One residual risk is **explicitly accepted** by the user (§A2b, RR5).
-  - Deployment stays subject to §A8, the regression tests, records-authority approvals and the stop-and-escalate conditions.
+  - **Phase 0 implementation authorized.** The approved mitigation for legacy-chat exposure is migration-free containment (P0.13), including the limited UI exception (Part B2). One residual risk is **explicitly accepted** by the user (§A2b, RR5).
+  - **Main is under a do-not-deploy restriction** until all Phase 0 exit criteria are met. Deployment stays subject to §A8, the regression tests, records-authority approvals and the stop-and-escalate conditions.
   - Phases 1–4: **planning only.**
   - Part C: cross-repository MCP security-audit handoff.
 
@@ -30,6 +31,7 @@
   - Backend Engineer escalation accepted.
   - **D27** registered: archive-proposal disclosure. The requested ID "D26" was already assigned to legacy chat exposure in R4, so the next free ID is used.
   - **P0.14** added: read-time archive-proposal containment (ADR-DOC-14). No other approved decision is changed.
+- **R4.3.** Accepted PR #10 history and the delivered P0.1 implementation, updated the implementation baseline and working-tree gate, prioritized closing the permission-alias exposure, and added a deployment permission audit.
 
 > Facts were verified against source on the baseline. **UNVERIFIED** marks items outside this repo. Code-level detail lives in Part B.
 
@@ -380,6 +382,7 @@ There is no superuser exception and no undocumented DB bypass. Exceptional chang
 | # | Step | Owner | Record in the change ticket |
 |---|---|---|---|
 | 1 | Approve the change ticket. Confirm **no role-permission grants** are part of this deployment (no automatic `read_all` for Admin or anyone) | Change manager + records authority | Approval reference |
+| 1a | With authorized target-database access, audit `role_permissions.permission_name` read-only. List every role holding a records-namespace permission, including aliases activated by PR #10. The records authority approves or removes each identified grant before deployment. Unexpected holders → **stop and escalate** | DBA + records authority | Audit results and dispositions |
 | 2 | Communicate to users: archived conversations, new-conversation requirement, narrower chat and dashboard scope, clearance changes frozen | Product owner | Notice date |
 | 3 | Maintenance window: stop the API and **all Celery workers** | DevOps | Start time |
 | 4 | Capture the boundary: `SELECT coalesce(max(id), 0) FROM conversation` | DBA | Value |
@@ -407,18 +410,15 @@ There is no superuser exception and no undocumented DB bypass. Exceptional chang
 - **Archive-proposal containment (D27, P0.14).**
 - The principal-keyed cache (RR2).
 
-**Resume instruction (R4.2):** the Backend Engineer resumes Phase 0 **from P0.1**, now including P0.14. Work already started stays valid only if it matches this revision.
+**Resume instruction (R4.3):** create a dedicated Phase 0 continuation branch from `ad6e1db` and commit this planning delta first. Accept the existing PR #10 commit structure. Keep `5a81ecb` for historical defect tests in a temporary detached worktree outside `.claude/worktrees/` and remove that temporary worktree after verification. Use `ad6e1db` for the widened permission-alias regression.
 
-**Working-tree gate (R4.2 addendum, 2026-12-28; must pass before P0.1 resumes):**
-1. **Status at addendum time:** `main` @ `5a81ecb` has uncommitted, unapproved MCP archive-scope edits in `core/configurations.py` and `tools/mcp_client.py` (backlog item BL-MCP-1). **Ownership not established:** the only other local session (`document-intelligence-mcp-ca`) confirmed the edits are not its work and that it never touched this repository. They appear to be adapted from that session's template, `F:\PROJECTS\Document-Intelligence-MCP\docs\find-duplicates.md` §5, which assumes `docs/ids-archive-pages.patch` is already applied and does **not** replace `archive_client()`. **Escalated to the user (2026-12-28).** The gate stays closed until the user identifies the owner or authorizes isolation.
-2. **No one may overwrite, discard, revert, stash or commit those edits** without the owner's and the user's explicit authorization.
-3. **The owner moves them** to a separate feature branch or worktree (e.g. `feat/mcp-archive-scopes`).
-4. The Backend Engineer then works on a **dedicated Phase 0 branch created from `5a81ecb`**, and confirms the following before P0.1:
-   - `git status` shows only authorized Phase 0 changes, plus the planning document.
-   - `git diff 5a81ecb -- core/configurations.py tools/mcp_client.py` is empty.
-   - `tools/mcp_client.py` still defines the baseline `archive_client()`, the target of P0.12's D24 guard.
-   - `documents_audit_and_plan.md` (R4.2) is present and unchanged.
-5. **If ownership can't be established, or isolation can't be done safely, stop and escalate to the user.** Do not work around the edits in the same working tree.
+**Working-tree gate (R4.3; run after the planning commit and before each Phase 0 task):**
+1. Run `git worktree list --porcelain`. Verify every path under `.claude/worktrees/` is registered and record its branch and HEAD. Report any unregistered `.claude/` path and leave it untouched. Preserve the two existing Claude worktrees.
+2. Run `git status --porcelain --untracked-files=all` with pathspec exclusions only for the verified unrelated agent worktree paths. The result must contain only authorized Phase 0 files.
+3. Stage files by explicit path only. Never use `git add -A` or `git add .`.
+4. Check `core/` and `tools/` for BL-MCP-1 implementation markers: `_signed_client`, `archive:pages`, `archive:duplicates`, `DUPLICATES_SOURCE`, and the JWT claim `archive_version_id`. Verify `tools/mcp_client.py` still defines `archive_client()`.
+5. Verify `documents_audit_and_plan.md` matches the handoff revision in force.
+6. **On failure, stop and escalate.** Preserve other people's changes and leave deferred work untouched.
 
 **Constraints:**
 - No new dependencies, no migrations, no unrelated refactoring, no new features beyond the containment responses defined here.
@@ -446,7 +446,7 @@ There is no superuser exception and no undocumented DB bypass. Exceptional chang
 
 ### Tasks
 
-**P0.1 Access policy** — `tools/access/permissions.py` (first; blocks all other tasks)
+**P0.1 Access policy** — `tools/access/permissions.py` (existing implementation accepted; follow-up below)
 - **Constants:**
   - `WRITE_DOCUMENTS = "documents:write"` (aliases `document:write`, `documents.write`, `document.write`); `MANAGE_CATEGORIES = "categories:write"`.
   - `RECORDS_NAMESPACES` = the prefixes `documents:`, `document:`, `documents.`, `document.`, `categories:`, `clearance:`, `chat:`.
@@ -467,6 +467,8 @@ There is no superuser exception and no undocumented DB bypass. Exceptional chang
   - `authorize_clearance_change`: Phase 0 freeze. A different target → 403 for everyone; the same value → no-op.
 - `archive_review_document_filters` → `has_permission(..., WRITE_DOCUMENTS)`.
 - Grep the repo for literal `"*" in` and `intersection({"*"` checks and route them through `has_permission`.
+
+**P0.1 follow-up (P0.1-F):** verify ORM and `principal_sql_clause` parity in PostgreSQL across all principal types, and verify that `read_all` cannot bypass clearance. A stable CC5 event key is optional. The wildcard cleanup in `search_views.py` stays in P0.3.
 
 **P0.2 Bounded, traversal-safe storage** — new `core/file_storage.py`; `MAX_UPLOAD_BYTES` (50 MiB) in `AppSettings`; documented in `.env.example`
 - `sanitize_display_name`: basename only, strip control/NUL, NFC, ≤255 characters, empty → 422. **Never used in a path.**
@@ -563,16 +565,11 @@ There is no superuser exception and no undocumented DB bypass. Exceptional chang
 - **Inspection checklist** (record in the PR): confirm with grep that no other endpoint, tool or serializer returns `archive_proposals.proposal`, `error_message`, `review_note` or `agent_executions.output_summary`. If one does, apply the same sanitizer, or **stop and escalate** if it doesn't fit.
 
 **Sequencing:**
-1. **P0.1** first.
-2. Then in parallel: **P0.2**, **P0.3**, **P0.9**, **P0.10**, **P0.11**, **P0.13**, **P0.14**.
-   - P0.14 needs only P0.1 (`readable_documents_filter`, D25 `has_permission`, `archive_review_document_filters`). It touches no file that P0.12 changes, so it does **not** wait for P0.12.
-3. Then:
-   - **P0.12** (needs P0.1)
-   - in parallel with **P0.4** and **P0.5** (need P0.1 + P0.2)
-   - and **P0.6**, **P0.7**, **P0.8** (need P0.1).
-4. P0.12 must land before deployment so **new** proposals are generated under the uploader principal. P0.14 still revalidates every proposal per viewer.
+1. Close the widened permission-alias exposure (S1) first with **P0.7**, **P0.3**, **P0.6**, and **P0.8**, in that order, with their `test_document_views` cases. PR #10 recognized previously inert permission aliases at routes with missing clearance or grant enforcement.
+2. Then **P0.2**, **P0.9**, **P0.10**, **P0.13**, **P0.14**, **P0.1-F**, and the remaining **P0.11** tests. Reproduce D27 on `5a81ecb` before implementing P0.14.
+3. Then **P0.12**, **P0.4**, and **P0.5**. P0.4 and P0.5 require P0.2. P0.12 scopes new proposal generation to the uploader; P0.14 still revalidates every proposal per viewer.
 
-Use one commit per task. P0.12 is two commits: resolver/tools, then HTTP surfaces.
+Use one commit per task going forward. P0.12 is two commits: resolver/tools, then HTTP surfaces. Merge and release require separate authorization. Never merge or release a permissions expansion ahead of its corresponding authorization controls. Main stays under a do-not-deploy restriction through Phase 0 exit.
 
 ### Regression tests
 
@@ -709,7 +706,7 @@ Use one commit per task. P0.12 is two commits: resolver/tools, then HTTP surface
 **Existing suites** stay green with setup-only changes: `test_alon_hybrid`, `test_search_api` (superuser matrix row expected `{2, 4, 7, 8}`, i.e. user 1's own non-deleted docs within the superuser ceiling; verify against the fixture; fixtures intending a privileged user grant `documents:read_all` explicitly), `test_search_schema`, `test_parent_context_access`, `test_mcp_client`, `test_mcp_contract`, `test_auth`, `test_chat_pagination` (needs a boundary setting in its fixture), `test_admin_dashboard`.
 
 ### Definition of done
-- Every defect test failed on the baseline (output recorded in the PR) and passes. Every guard test passes before and after.
+- Every defect test failed on `5a81ecb` (output recorded in the PR) and passes after the fix. The permission-alias widening is verified separately on `ad6e1db` and coverage demonstrates that normalized aliases respect clearance and grants. Every guard test passes before and after.
 - No clearance change is possible through any API, for any role.
 - No surface returns content, titles, filenames or citations for a document the viewer cannot read.
 - `*` grants no records permission.
@@ -811,11 +808,11 @@ Use one commit per task. P0.12 is two commits: resolver/tools, then HTTP surface
 
 | # | Owner | Tasks | Depends on | Exit condition |
 |---|---|---|---|---|
-| 1 | Backend Engineer | P0.1 | — | Permission unit tests pass |
-| 2 | Backend Engineer | P0.2, P0.3, P0.9, P0.10, P0.11, P0.13, **P0.14** (parallel) | 1 | Each task's tests pass; P0.13 contract merged; D27 reproduced on the baseline before its fix |
-| 3 | Backend Engineer | P0.12 (2 commits), P0.4–P0.8 | 1 (+2 for P0.4, P0.5) | Full Part B test suite and inspection checklist |
+| 1 | Backend Engineer | R4.3 planning commit on a continuation branch from `ad6e1db` | R4.3 approval | Revised working-tree gate passes |
+| 2 | Backend Engineer | P0.7, P0.3, P0.6, P0.8 first, followed by P0.2, P0.9, P0.10, P0.13, P0.14, P0.1-F and remaining P0.11 | 1 | S1 closed, each task's tests pass, D27 reproduced on `5a81ecb` before its fix |
+| 3 | Backend Engineer | P0.12 (2 commits), P0.4, P0.5 | 2 | Full Part B test suite and inspection checklist |
 | 4 | Frontend Engineer | Part B2 | P0.13 contract merged | B2 acceptance criteria |
-| 5 | Code Reviewer | Independent review of the Part B and B2 diffs against the DoD and the stop rules | 3, 4 | No open high-severity findings |
+| 5 | Code Reviewer | Independent review of the full `5a81ecb..HEAD` diff including PR #10 and Part B2, against the DoD and stop rules | 3, 4 | No open high-severity findings |
 | 6 | QA Engineer | Full regression run (Part B list), manual smoke, legacy containment checks | 5 | Results recorded |
 | 7 | DevOps + DBA + change manager | §A8 deployment prerequisites, executed in the maintenance window | 6 + records-authority approvals | Change ticket complete |
 
@@ -850,7 +847,7 @@ Use one commit per task. P0.12 is two commits: resolver/tools, then HTTP surface
   - The `archive:pages` and `archive:duplicates` JWT scopes and the `archive_version_id` claim.
   - The `DUPLICATES_SOURCE` setting.
   - Replacing `archive_client()` with `_signed_client()` and changing the request-signing contract.
-- **Location:** currently uncommitted edits on `main`, to be moved by their owner (see the Part B working-tree gate).
+- **Location:** unverified. Last reported worktree `D:\PROJECTS\Intelligent-Document-Search-mcp-archive-scopes`, branch `feat/mcp-archive-scopes`, backup `D:\PROJECTS\_backups\ids-mcp-archive-scopes-20261228\`. Leave all deferred work untouched.
 - **Known defect in the draft:** `_request()` calls `_signed_client()` with no arguments although the function requires three positional parameters, so MCP calls would raise `TypeError`. The parameters are also overwritten from request context.
 - **Approval prerequisites** (architecture and security review):
   - D24 resolved, and every Part C requirement met.
