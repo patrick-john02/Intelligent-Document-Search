@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import tiktoken
-from depicdoc import linearize_document
+from depicdocs import linearize_document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from rag.metadata import DocumentMetadata, build_chunk_metadata
 from core.configurations import app_settings
