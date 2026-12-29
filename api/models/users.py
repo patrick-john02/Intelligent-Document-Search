@@ -66,7 +66,7 @@ class Users(Base):
     system_role: Mapped["SystemRole"] = relationship(back_populates="users")
 
     uploaded_versions: Mapped[list["DocumentVersion"]] = relationship(back_populates="uploaded_by")
-    created_documents : Mapped[list["DocumentModel"]] = relationship(back_populates="created_by")
+    created_documents : Mapped[list["DocumentModel"]] = relationship(back_populates="created_by", foreign_keys="DocumentModel.created_by_id")
 
     d_audit_logs: Mapped[list["DocumentAuditLogs"]] = relationship(back_populates="users")
 

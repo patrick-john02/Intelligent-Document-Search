@@ -21,8 +21,7 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
-import useMediaQuery from "@mui/material/useMediaQuery";
-import { alpha, useTheme } from "@mui/material/styles";
+import { alpha } from "@mui/material/styles";
 
 import ClearRoundedIcon from "@mui/icons-material/ClearRounded";
 import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
@@ -36,10 +35,10 @@ import type { ClearanceLevel } from "@/lib/adminDashboardApi";
 import type { ApiDocument } from "@/lib/documentsApi";
 import {
   CLEARANCE_LABELS,
-  type AuditSectionState,
   formatAuditDateTime,
   getDocumentUploaderName,
-} from "./useAdminAudit";
+} from "./auditUtils";
+import type { AuditSectionState } from "./useAdminAudit";
 import { ClearanceBadge } from "./IngestionLedgerSection";
 
 interface RetentionVaultSectionProps {
@@ -69,9 +68,6 @@ export default function RetentionVaultSection({
   onRetry,
   onInspect,
 }: RetentionVaultSectionProps) {
-  const theme = useTheme();
-  const isMobile = useMediaQuery(theme.breakpoints.down("md"));
-
   return (
     <Stack spacing={2}>
       {/* Controls */}
@@ -159,7 +155,7 @@ export default function RetentionVaultSection({
             size="small"
             variant="outlined"
             component={Link}
-            href="/documents"
+            href="/documents?vault=1"
             startIcon={<FolderOpenOutlinedIcon sx={{ fontSize: 15 }} />}
             sx={{ height: 36, fontSize: "0.78rem" }}
           >
@@ -240,158 +236,166 @@ export default function RetentionVaultSection({
             {totalCount === 1 ? "" : "s"} in the Retention Vault (read-only compliance view)
           </Typography>
 
-          {isMobile ? (
-            <Stack spacing={1.5} role="list" aria-label="Retention vault records">
-              {section.data.map((doc) => {
-                const isSelected = selectedDocumentId === doc.id;
-                return (
-                  <Paper
-                    key={doc.id}
-                    role="listitem"
-                    variant="outlined"
-                    sx={{
-                      p: 2,
-                      borderRadius: 2,
-                      bgcolor: isSelected ? "action.selected" : "background.paper",
-                      borderColor: isSelected ? "primary.main" : "divider",
-                    }}
-                  >
-                    <Stack spacing={1}>
-                      <Box>
-                        <Typography variant="subtitle2" sx={{ fontWeight: 700, wordBreak: "break-word" }}>
+          <Stack
+            spacing={1.5}
+            role="list"
+            aria-label="Retention vault records"
+            sx={{ display: { xs: "flex", md: "none" } }}
+          >
+            {section.data.map((doc) => {
+              const isSelected = selectedDocumentId === doc.id;
+              return (
+                <Paper
+                  key={doc.id}
+                  role="listitem"
+                  variant="outlined"
+                  sx={{
+                    p: 2,
+                    borderRadius: 2,
+                    bgcolor: isSelected ? "action.selected" : "background.paper",
+                    borderColor: isSelected ? "primary.main" : "divider",
+                  }}
+                >
+                  <Stack spacing={1}>
+                    <Box>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, wordBreak: "break-word" }}>
+                        {doc.title || "Untitled Document"}
+                      </Typography>
+                      <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+                        {doc.department_order || "No order no."} · {doc.category?.name || "Uncategorized"}
+                      </Typography>
+                    </Box>
+
+                    <Box>
+                      <ClearanceBadge level={doc.clearance_level} />
+                    </Box>
+
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                      Uploaded by {getDocumentUploaderName(doc)} · Updated{" "}
+                      {formatAuditDateTime(doc.updated_at ?? doc.created_at)}
+                    </Typography>
+
+                    <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        onClick={() => onInspect(doc)}
+                        startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 15 }} />}
+                      >
+                        Inspect Record
+                      </Button>
+                    </Box>
+                  </Stack>
+                </Paper>
+              );
+            })}
+          </Stack>
+
+          <TableContainer
+            component={Paper}
+            variant="outlined"
+            sx={{
+              display: { xs: "none", md: "block" },
+              borderRadius: 2,
+              borderColor: "divider",
+              bgcolor: "background.paper",
+            }}
+          >
+            <Table size="small" aria-label="Retention vault compliance ledger">
+              <TableHead>
+                <TableRow sx={{ bgcolor: "action.hover" }}>
+                  <TableCell scope="col">Document &amp; Order No.</TableCell>
+                  <TableCell scope="col">Clearance</TableCell>
+                  <TableCell scope="col">Category</TableCell>
+                  <TableCell scope="col">Uploaded By</TableCell>
+                  <TableCell scope="col">Vaulted / Updated</TableCell>
+                  <TableCell scope="col" align="right">
+                    Actions
+                  </TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {section.data.map((doc) => {
+                  const isSelected = selectedDocumentId === doc.id;
+                  return (
+                    <TableRow
+                      key={doc.id}
+                      hover
+                      selected={isSelected}
+                      tabIndex={0}
+                      onClick={() => onInspect(doc)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onInspect(doc);
+                        }
+                      }}
+                      sx={{
+                        cursor: "pointer",
+                        "&:focus-visible": {
+                          outline: "2px solid",
+                          outlineColor: "primary.main",
+                          outlineOffset: -2,
+                        },
+                      }}
+                    >
+                      <TableCell sx={{ maxWidth: 300 }}>
+                        <Typography variant="body2" noWrap sx={{ fontWeight: 700, fontSize: "0.83rem" }}>
                           {doc.title || "Untitled Document"}
                         </Typography>
-                        <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
-                          {doc.department_order || "No order no."} · {doc.category?.name || "Uncategorized"}
+                        <Typography variant="caption" noWrap sx={{ color: "text.secondary", display: "block" }}>
+                          {doc.department_order || "No reference number"}
                         </Typography>
-                      </Box>
+                      </TableCell>
 
-                      <Box>
+                      <TableCell>
                         <ClearanceBadge level={doc.clearance_level} />
-                      </Box>
+                      </TableCell>
 
-                      <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                        Uploaded by {getDocumentUploaderName(doc)} · Updated{" "}
-                        {formatAuditDateTime(doc.updated_at ?? doc.created_at)}
-                      </Typography>
+                      <TableCell>
+                        <Typography variant="body2" sx={{ fontSize: "0.8rem" }}>
+                          {doc.category?.name || "Uncategorized"}
+                        </Typography>
+                      </TableCell>
 
-                      <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
+                      <TableCell>
+                        <Typography variant="body2" noWrap sx={{ fontSize: "0.8rem" }}>
+                          {getDocumentUploaderName(doc)}
+                        </Typography>
+                        {doc.created_by?.office && (
+                          <Typography variant="caption" noWrap sx={{ color: "text.secondary", display: "block" }}>
+                            {doc.created_by.office}
+                          </Typography>
+                        )}
+                      </TableCell>
+
+                      <TableCell>
+                        <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                          {formatAuditDateTime(doc.updated_at ?? doc.created_at)}
+                        </Typography>
+                      </TableCell>
+
+                      <TableCell align="right">
                         <Button
                           size="small"
-                          variant="outlined"
-                          onClick={() => onInspect(doc)}
-                          startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 15 }} />}
-                        >
-                          Inspect Record
-                        </Button>
-                      </Box>
-                    </Stack>
-                  </Paper>
-                );
-              })}
-            </Stack>
-          ) : (
-            <TableContainer
-              component={Paper}
-              variant="outlined"
-              sx={{ borderRadius: 2, borderColor: "divider", bgcolor: "background.paper" }}
-            >
-              <Table size="small" aria-label="Retention vault compliance ledger">
-                <TableHead>
-                  <TableRow sx={{ bgcolor: "action.hover" }}>
-                    <TableCell scope="col">Document &amp; Order No.</TableCell>
-                    <TableCell scope="col">Clearance</TableCell>
-                    <TableCell scope="col">Category</TableCell>
-                    <TableCell scope="col">Uploaded By</TableCell>
-                    <TableCell scope="col">Vaulted / Updated</TableCell>
-                    <TableCell scope="col" align="right">
-                      Actions
-                    </TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {section.data.map((doc) => {
-                    const isSelected = selectedDocumentId === doc.id;
-                    return (
-                      <TableRow
-                        key={doc.id}
-                        hover
-                        selected={isSelected}
-                        tabIndex={0}
-                        onClick={() => onInspect(doc)}
-                        onKeyDown={(e) => {
-                          if (e.target !== e.currentTarget) return;
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
+                          variant="text"
+                          onClick={(e) => {
+                            e.stopPropagation();
                             onInspect(doc);
-                          }
-                        }}
-                        sx={{
-                          cursor: "pointer",
-                          "&:focus-visible": {
-                            outline: "2px solid",
-                            outlineColor: "primary.main",
-                            outlineOffset: -2,
-                          },
-                        }}
-                      >
-                        <TableCell sx={{ maxWidth: 300 }}>
-                          <Typography variant="body2" noWrap sx={{ fontWeight: 700, fontSize: "0.83rem" }}>
-                            {doc.title || "Untitled Document"}
-                          </Typography>
-                          <Typography variant="caption" noWrap sx={{ color: "text.secondary", display: "block" }}>
-                            {doc.department_order || "No reference number"}
-                          </Typography>
-                        </TableCell>
-
-                        <TableCell>
-                          <ClearanceBadge level={doc.clearance_level} />
-                        </TableCell>
-
-                        <TableCell>
-                          <Typography variant="body2" sx={{ fontSize: "0.8rem" }}>
-                            {doc.category?.name || "Uncategorized"}
-                          </Typography>
-                        </TableCell>
-
-                        <TableCell>
-                          <Typography variant="body2" noWrap sx={{ fontSize: "0.8rem" }}>
-                            {getDocumentUploaderName(doc)}
-                          </Typography>
-                          {doc.created_by?.office && (
-                            <Typography variant="caption" noWrap sx={{ color: "text.secondary", display: "block" }}>
-                              {doc.created_by.office}
-                            </Typography>
-                          )}
-                        </TableCell>
-
-                        <TableCell>
-                          <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                            {formatAuditDateTime(doc.updated_at ?? doc.created_at)}
-                          </Typography>
-                        </TableCell>
-
-                        <TableCell align="right">
-                          <Button
-                            size="small"
-                            variant="text"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onInspect(doc);
-                            }}
-                            startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 15 }} />}
-                            sx={{ fontSize: "0.75rem" }}
-                          >
-                            Inspect
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </TableContainer>
-          )}
+                          }}
+                          startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 15 }} />}
+                          sx={{ fontSize: "0.75rem" }}
+                        >
+                          Inspect
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </TableContainer>
         </>
       )}
     </Stack>

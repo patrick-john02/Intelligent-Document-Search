@@ -7,7 +7,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from api.models.document import DocumentModel
+from api.models.document import DocumentAuditLogs, DocumentModel
 from api.models.enums.docs import ClearanceLevel
 from api.views import category_views, document_views
 from test.test_search_api import postgres  # noqa: F401
@@ -109,7 +109,10 @@ async def test_clearance_change_rejects_entire_request(mutation_client, document
     assert document.title == "Original"
     assert document.clearance_level == ClearanceLevel.INTERNAL
     assert document.updated_at is None
-    db.commit.assert_not_awaited()
+    db.commit.assert_awaited_once()
+    event, = db.add.call_args.args
+    assert isinstance(event, DocumentAuditLogs)
+    assert event.actions == "clearance_change" and not event.access_granted and event.document_id is None
     record, = [
         record for record in caplog.records
         if record.getMessage() == "Document clearance change refused"
@@ -144,7 +147,10 @@ async def test_mutation_requires_clearance_and_ownership_or_grant(mutation_clien
     assert document.title == "Original"
     assert document.clearance_level == level
     assert not document.is_deleted
-    db.commit.assert_not_awaited()
+    db.commit.assert_awaited_once()
+    event, = db.add.call_args.args
+    assert isinstance(event, DocumentAuditLogs)
+    assert event.actions == operation and not event.access_granted and event.document_id is None
 
 
 @pytest.fixture
@@ -238,13 +244,13 @@ async def test_download_applies_read_policy(document_api, grant, version_id, exp
     "grants,listed,restore_status",
     [
         ((), {2, 6}, 404),
-        (("documents:read_all",), {2, 6}, 403),
-        (("document.write",), {1, 2, 6}, 404),
+        (("documents:read_all",), {2, 6}, 404),
+        (("document.write",), {2, 6}, 404),
         (("document.write", "documents:read_all"), {1, 2, 6}, 200),
     ],
 )
 @pytest.mark.security_db
-async def test_vault_listing_and_restore_use_distinct_grants(document_api, grants, listed, restore_status):
+async def test_vault_listing_matches_restore_scope(document_api, grants, listed, restore_status):
     from sqlalchemy import update
 
     client, user, sessions = document_api
@@ -425,6 +431,7 @@ async def test_failed_upload_rolls_back_and_discards_file(mutation_client, docum
     monkeypatch.setattr(document_views, "STORAGE_DIRECTORY", tmp_path)
     client, db = mutation_client(make_user(), document)
     db.get.return_value = SimpleNamespace(id=1)
+    db.scalar.return_value = None
     db.flush.side_effect = RuntimeError("synthetic persistence failure")
     async with client:
         with pytest.raises(RuntimeError, match="synthetic persistence failure"):

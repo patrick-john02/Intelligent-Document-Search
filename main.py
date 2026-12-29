@@ -13,6 +13,7 @@ from agents.checkpointer import init_checkpointer, close_checkpointer
 
 from api.views import (
     document_views,
+    locator,
     authentication,
     category_views,
     chat_view,
@@ -21,9 +22,12 @@ from api.views import (
     archive_review_views,
     search,
 )
+from api.views.developer import database_health
 from api.views.admin import (
     user_management,
     admin_dashboard,
+    admin_audit,
+    office_settings,
 )
 
 @asynccontextmanager
@@ -47,11 +51,17 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],
 )
 
 app.include_router(authentication.router, prefix="/api")
 app.include_router(user_management.router, prefix="/api")
 app.include_router(admin_dashboard.router, prefix="/api")
+app.include_router(admin_audit.router, prefix="/api")
+app.include_router(database_health.router, prefix="/api")
+app.include_router(office_settings.router, prefix="/api")
+app.include_router(office_settings.branding_router, prefix="/api")
+app.include_router(locator.router, prefix="/api")
 app.include_router(document_views.router, prefix="/api")
 app.include_router(search.router, prefix="/api")
 app.include_router(search_views.router, prefix="/api")

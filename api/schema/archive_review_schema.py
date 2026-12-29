@@ -1,6 +1,6 @@
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Any
-from datetime import datetime
+from api.schema.document_schema import ManilaDateTime, RecordsActor
 
 
 class CurrentValues(BaseModel):
@@ -24,9 +24,10 @@ class ArchiveProposalResponse(BaseModel):
     needs_human_review: bool
     model_name: str | None = None
     error_message: str | None = None
-    created_at: datetime
+    created_at: ManilaDateTime
     reviewed_by_id: int | None = None
-    reviewed_at: datetime | None = None
+    reviewed_at: ManilaDateTime | None = None
+    reviewed_by: RecordsActor | None = None
     review_note: str | None = None
 
 

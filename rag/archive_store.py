@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import selectinload
@@ -35,7 +36,7 @@ async def get_uploader_clearance(document_version_id: int) -> list[str]:
 
 
 async def save_alon_result(document_version_id:int, result)->int:
-    now = datetime.now()
+    now = datetime.now(ZoneInfo("Asia/Manila")).replace(tzinfo=None)
     ok =  result.proposal is not None
 
     async with SessionLocal() as session:

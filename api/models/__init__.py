@@ -10,3 +10,5 @@ from api.models.users import(
 from api.models.agents_tasks import AgentExecutions
 from api.models.bookmark import DocumentBookMark
 from api.models.conversations import ChatMessageSources
+
+from api.models.office_settings import OfficeSettings

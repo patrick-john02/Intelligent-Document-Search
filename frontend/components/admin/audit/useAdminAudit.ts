@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import dayjs from "dayjs";
 import { useAuth } from "@/context/AuthContext";
 import { ApiError } from "@/lib/api";
 import {
@@ -23,6 +22,24 @@ import {
 import type { DashboardUploadStatus } from "@/lib/dashboardApi";
 import { type ApiDocument, getDeletedDocuments } from "@/lib/documentsApi";
 import { CACHE_POLICY, STALE_TIMES, queryKeys } from "@/lib/queryKeys";
+import {
+  CLEARANCE_LABELS,
+  getDocumentUploaderName,
+} from "./auditUtils";
+
+export {
+  CLEARANCE_COLORS,
+  CLEARANCE_LABELS,
+  PROCESSING_STATUS_LABELS,
+  PROPOSAL_STATUS_LABELS,
+  formatAuditDateOnly,
+  formatAuditDateTime,
+  formatUploadTimeSource,
+  getClearanceMeta,
+  getDocumentUploaderName,
+  getProcessingStatusMeta,
+  getProposalStatusMeta,
+} from "./auditUtils";
 
 const ADMIN_ROLE_IDS = new Set([1, 3]);
 export const AUDIT_INGESTIONS_LIMIT = 50;
@@ -35,56 +52,6 @@ export interface AuditSectionState<T> {
   isLoading: boolean;
   isFetching: boolean;
   error: string | null;
-}
-
-export const CLEARANCE_LABELS: Record<ClearanceLevel, string> = {
-  public: "Public",
-  internal: "Internal",
-  confidential: "Confidential",
-  secret: "Secret",
-  top_secret: "Top Secret",
-};
-
-export const CLEARANCE_COLORS: Record<
-  ClearanceLevel,
-  "default" | "info" | "warning" | "error" | "secondary"
-> = {
-  public: "default",
-  internal: "info",
-  confidential: "warning",
-  secret: "secondary",
-  top_secret: "error",
-};
-
-export const PROCESSING_STATUS_LABELS: Record<DashboardUploadStatus, string> = {
-  queued: "Queued",
-  processing: "Processing",
-  indexed: "Indexed",
-  failed: "Failed",
-  unknown: "Unknown",
-};
-
-export const PROPOSAL_STATUS_LABELS: Record<ProposalStatus, string> = {
-  pending: "Pending Review",
-  accepted: "Accepted",
-  edited: "Accepted (Edited)",
-  rejected: "Rejected",
-  failed: "Failed",
-  superseded: "Superseded",
-};
-
-export function formatAuditDateTime(iso?: string | null): string {
-  if (!iso) return "—";
-  const parsed = dayjs(iso);
-  if (!parsed.isValid()) return iso;
-  return parsed.format("MMM D, YYYY · h:mm A");
-}
-
-export function formatAuditDateOnly(iso?: string | null): string {
-  if (!iso) return "—";
-  const parsed = dayjs(iso);
-  if (!parsed.isValid()) return iso;
-  return parsed.format("MMM D, YYYY");
 }
 
 function formatApiError(err: unknown, fallback: string): string {
@@ -101,14 +68,12 @@ function isActiveIngestion(item: RecentIngestion): boolean {
   return item.processing_status === "queued" || item.processing_status === "processing";
 }
 
-export function getDocumentUploaderName(doc: ApiDocument): string {
-  const creator = doc.created_by;
-  if (!creator) return "Unknown uploader";
-  const fullName = [creator.first_name, creator.last_name].filter(Boolean).join(" ").trim();
-  return fullName || creator.username || "Unknown uploader";
+export interface UseAdminAuditOptions {
+  reviewDecisionsEnabled?: boolean;
 }
 
-export function useAdminAudit() {
+export function useAdminAudit(options?: UseAdminAuditOptions) {
+  const reviewDecisionsEnabled = options?.reviewDecisionsEnabled ?? true;
   const { user, isLoading: isAuthLoading } = useAuth();
   const queryClient = useQueryClient();
 
@@ -167,7 +132,7 @@ export function useAdminAudit() {
     enabled: isAuthorized,
   });
 
-  // 4. Archive review decisions (persisted human-in-the-loop outcomes)
+  // 4. Archive review decisions (lazy-loaded once the Review Decisions tab is active)
   const reviewDecisionsQuery = useQuery({
     queryKey: queryKeys.archiveReview.queue(decisionStatus, AUDIT_PROPOSALS_LIMIT),
     queryFn: async () => {
@@ -175,7 +140,7 @@ export function useAdminAudit() {
       return Array.isArray(data) ? data : [];
     },
     staleTime: STALE_TIMES.archiveReviewQueue,
-    enabled: isAuthorized,
+    enabled: isAuthorized && reviewDecisionsEnabled,
   });
 
   // 5. Retention Vault (soft-deleted documents)
@@ -357,17 +322,21 @@ export function useAdminAudit() {
     retentionVaultQuery.isFetching;
 
   const refreshAll = useCallback(async () => {
-    await Promise.allSettled([
+    const tasks: Promise<unknown>[] = [
       reviewSummaryQuery.refetch(),
       classificationQualityQuery.refetch(),
       ingestionsQuery.refetch(),
-      reviewDecisionsQuery.refetch(),
       retentionVaultQuery.refetch(),
-    ]);
+    ];
+    if (reviewDecisionsEnabled || reviewDecisionsQuery.data !== undefined) {
+      tasks.push(reviewDecisionsQuery.refetch());
+    }
+    await Promise.allSettled(tasks);
   }, [
     reviewSummaryQuery,
     classificationQualityQuery,
     ingestionsQuery,
+    reviewDecisionsEnabled,
     reviewDecisionsQuery,
     retentionVaultQuery,
   ]);
@@ -404,7 +373,8 @@ export function useAdminAudit() {
 
   const reviewDecisions: AuditSectionState<ArchiveProposal[]> = {
     data: filteredDecisions,
-    isLoading: isAuthLoading || (isAuthorized && reviewDecisionsQuery.isPending),
+    isLoading:
+      isAuthLoading || (isAuthorized && reviewDecisionsEnabled && reviewDecisionsQuery.isPending),
     isFetching: reviewDecisionsQuery.isFetching,
     error: reviewDecisionsQuery.error
       ? formatApiError(reviewDecisionsQuery.error, "Failed to load archive review decisions.")
@@ -433,6 +403,7 @@ export function useAdminAudit() {
     // Tab 1: Ingestion & Clearance Ledger
     ingestions,
     totalIngestionsCount: rawIngestions.length,
+    isIngestionsCapped: rawIngestions.length >= AUDIT_INGESTIONS_LIMIT,
     ingestionSearch,
     setIngestionSearch,
     clearanceFilter,
@@ -450,6 +421,8 @@ export function useAdminAudit() {
     // Tab 2: Review Decisions
     reviewDecisions,
     totalDecisionsCount: rawDecisions.length,
+    isDecisionsCapped: rawDecisions.length >= AUDIT_PROPOSALS_LIMIT,
+    hasLoadedDecisions: reviewDecisionsQuery.data !== undefined,
     decisionStatus,
     setDecisionStatus,
     decisionSearch,

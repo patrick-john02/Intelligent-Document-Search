@@ -23,21 +23,13 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
-import useMediaQuery from "@mui/material/useMediaQuery";
-import { alpha, useTheme } from "@mui/material/styles";
+import { alpha } from "@mui/material/styles";
 
-import CheckCircleOutlineRoundedIcon from "@mui/icons-material/CheckCircleOutlineRounded";
 import ClearRoundedIcon from "@mui/icons-material/ClearRounded";
 import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
 import DescriptionOutlinedIcon from "@mui/icons-material/DescriptionOutlined";
-import ErrorOutlineRoundedIcon from "@mui/icons-material/ErrorOutlineRounded";
 import FilterAltOffRoundedIcon from "@mui/icons-material/FilterAltOffRounded";
-import HourglassTopRoundedIcon from "@mui/icons-material/HourglassTopRounded";
-import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
-import PublicOutlinedIcon from "@mui/icons-material/PublicOutlined";
 import SearchRoundedIcon from "@mui/icons-material/SearchRounded";
-import ShieldOutlinedIcon from "@mui/icons-material/ShieldOutlined";
-import SyncRoundedIcon from "@mui/icons-material/SyncRounded";
 import TuneRoundedIcon from "@mui/icons-material/TuneRounded";
 import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
 
@@ -48,17 +40,18 @@ import type {
 } from "@/lib/adminDashboardApi";
 import type { DashboardUploadStatus } from "@/lib/dashboardApi";
 import {
-  CLEARANCE_COLORS,
   CLEARANCE_LABELS,
-  PROCESSING_STATUS_LABELS,
-  PROPOSAL_STATUS_LABELS,
-  type AuditSectionState,
   formatAuditDateTime,
-} from "./useAdminAudit";
+  getClearanceMeta,
+  getProcessingStatusMeta,
+  getProposalStatusMeta,
+} from "./auditUtils";
+import { AUDIT_INGESTIONS_LIMIT, type AuditSectionState } from "./useAdminAudit";
 
 interface IngestionLedgerSectionProps {
   section: AuditSectionState<RecentIngestion[]>;
   totalCount: number;
+  isCapped?: boolean;
   selectedVersionId: number | null;
   searchQuery: string;
   onSearchChange: (value: string) => void;
@@ -79,62 +72,28 @@ interface IngestionLedgerSectionProps {
 }
 
 export function ClearanceBadge({ level }: { level: ClearanceLevel }) {
-  const icon =
-    level === "public" ? (
-      <PublicOutlinedIcon sx={{ fontSize: 13 }} />
-    ) : level === "internal" ? (
-      <ShieldOutlinedIcon sx={{ fontSize: 13 }} />
-    ) : (
-      <LockOutlinedIcon sx={{ fontSize: 13 }} />
-    );
-
-  return (
-    <Chip
-      size="small"
-      variant="outlined"
-      color={CLEARANCE_COLORS[level]}
-      icon={icon}
-      label={CLEARANCE_LABELS[level]}
-      sx={{ height: 22, fontSize: "0.7rem", fontWeight: 700, borderRadius: 1 }}
-    />
-  );
-}
-
-export function ProcessingStatusChip({ status }: { status: DashboardUploadStatus }) {
-  const config: Record<
-    DashboardUploadStatus,
-    { color: "success" | "info" | "warning" | "error" | "default"; icon: React.ReactElement }
-  > = {
-    indexed: {
-      color: "success",
-      icon: <CheckCircleOutlineRoundedIcon sx={{ fontSize: 13 }} />,
-    },
-    processing: {
-      color: "info",
-      icon: <SyncRoundedIcon sx={{ fontSize: 13 }} />,
-    },
-    queued: {
-      color: "warning",
-      icon: <HourglassTopRoundedIcon sx={{ fontSize: 13 }} />,
-    },
-    failed: {
-      color: "error",
-      icon: <ErrorOutlineRoundedIcon sx={{ fontSize: 13 }} />,
-    },
-    unknown: {
-      color: "default",
-      icon: <HourglassTopRoundedIcon sx={{ fontSize: 13 }} />,
-    },
-  };
-  const { color, icon } = config[status];
-
+  const { label, color, icon } = getClearanceMeta(level);
   return (
     <Chip
       size="small"
       variant="outlined"
       color={color}
       icon={icon}
-      label={PROCESSING_STATUS_LABELS[status]}
+      label={label}
+      sx={{ height: 22, fontSize: "0.7rem", fontWeight: 700, borderRadius: 1 }}
+    />
+  );
+}
+
+export function ProcessingStatusChip({ status }: { status: DashboardUploadStatus }) {
+  const { label, color, icon } = getProcessingStatusMeta(status);
+  return (
+    <Chip
+      size="small"
+      variant="outlined"
+      color={color}
+      icon={icon}
+      label={label}
       sx={{ height: 22, fontSize: "0.7rem", fontWeight: 700, borderRadius: 1 }}
     />
   );
@@ -148,30 +107,14 @@ export function ReviewStatusChip({ status }: { status: ProposalStatus | null }) 
       </Typography>
     );
   }
-  const colorMap: Record<ProposalStatus, "warning" | "success" | "info" | "error" | "default"> = {
-    pending: "warning",
-    accepted: "success",
-    edited: "info",
-    rejected: "error",
-    failed: "error",
-    superseded: "default",
-  };
-  const icon =
-    status === "accepted" || status === "edited" ? (
-      <CheckCircleOutlineRoundedIcon sx={{ fontSize: 13 }} />
-    ) : status === "failed" || status === "rejected" ? (
-      <ErrorOutlineRoundedIcon sx={{ fontSize: 13 }} />
-    ) : (
-      <HourglassTopRoundedIcon sx={{ fontSize: 13 }} />
-    );
-
+  const { label, color, icon } = getProposalStatusMeta(status);
   return (
     <Chip
       size="small"
       variant="outlined"
-      color={colorMap[status]}
+      color={color}
       icon={icon}
-      label={PROPOSAL_STATUS_LABELS[status]}
+      label={label}
       sx={{ height: 22, fontSize: "0.7rem", fontWeight: 700, borderRadius: 1 }}
     />
   );
@@ -180,6 +123,7 @@ export function ReviewStatusChip({ status }: { status: ProposalStatus | null }) 
 export default function IngestionLedgerSection({
   section,
   totalCount,
+  isCapped = false,
   selectedVersionId,
   searchQuery,
   onSearchChange,
@@ -198,8 +142,6 @@ export default function IngestionLedgerSection({
   onRetry,
   onInspect,
 }: IngestionLedgerSectionProps) {
-  const theme = useTheme();
-  const isMobile = useMediaQuery(theme.breakpoints.down("md"));
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   const filterControls = (
@@ -398,7 +340,7 @@ export default function IngestionLedgerSection({
             }}
           />
 
-          {isMobile && (
+          <Box sx={{ display: { xs: "inline-flex", md: "none" }, flexShrink: 0 }}>
             <Badge badgeContent={activeFilterCount} color="primary" overlap="rectangular">
               <Button
                 size="small"
@@ -421,16 +363,15 @@ export default function IngestionLedgerSection({
                 Filters
               </Button>
             </Badge>
-          )}
+          </Box>
         </Box>
 
-        {isMobile ? (
+        <Box sx={{ display: { xs: "block", md: "none" } }}>
           <Collapse in={mobileFiltersOpen} timeout="auto" unmountOnExit>
             <Box sx={{ pt: 0.25 }}>{filterControls}</Box>
           </Collapse>
-        ) : (
-          filterControls
-        )}
+        </Box>
+        <Box sx={{ display: { xs: "none", md: "block" } }}>{filterControls}</Box>
       </Box>
 
       {/* Error State */}
@@ -450,8 +391,8 @@ export default function IngestionLedgerSection({
 
       {/* Loading Skeletons */}
       {section.isLoading && section.data.length === 0 ? (
-        isMobile ? (
-          <Stack spacing={1.5}>
+        <>
+          <Stack spacing={1.5} sx={{ display: { xs: "flex", md: "none" } }}>
             {Array.from({ length: 4 }).map((_, idx) => (
               <Paper key={idx} variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
                 <Skeleton variant="text" width="75%" height={22} />
@@ -460,15 +401,14 @@ export default function IngestionLedgerSection({
               </Paper>
             ))}
           </Stack>
-        ) : (
-          <Paper variant="outlined" sx={{ borderRadius: 2, p: 2 }}>
+          <Paper variant="outlined" sx={{ display: { xs: "none", md: "block" }, borderRadius: 2, p: 2 }}>
             <Stack spacing={1.25}>
               {Array.from({ length: 6 }).map((_, idx) => (
                 <Skeleton key={idx} variant="rounded" height={44} />
               ))}
             </Stack>
           </Paper>
-        )
+        </>
       ) : section.error && section.data.length === 0 ? null : section.data.length === 0 ? (
         <Paper
           variant="outlined"
@@ -513,173 +453,183 @@ export default function IngestionLedgerSection({
       ) : (
         <>
           <Typography variant="caption" sx={{ color: "text.secondary" }}>
-            Showing {section.data.length} of {totalCount} recent ingestion
+            Showing {section.data.length} of{" "}
+            {isCapped ? `latest ${AUDIT_INGESTIONS_LIMIT}` : totalCount} recent ingestion
             {totalCount === 1 ? " record" : " records"}
+            {isCapped ? " (capped to newest 50)" : ""}
           </Typography>
 
-          {isMobile ? (
-            <Stack spacing={1.5} role="list" aria-label="Document ingestion and clearance records">
-              {section.data.map((record) => {
-                const isSelected = selectedVersionId === record.version_id;
-                return (
-                  <Paper
-                    key={record.version_id}
-                    role="listitem"
-                    variant="outlined"
-                    sx={{
-                      p: 2,
-                      borderRadius: 2,
-                      bgcolor: isSelected ? "action.selected" : "background.paper",
-                      borderColor: isSelected ? "primary.main" : "divider",
-                    }}
-                  >
-                    <Stack spacing={1.1}>
-                      <Box sx={{ minWidth: 0 }}>
-                        <Typography variant="subtitle2" sx={{ fontWeight: 700, wordBreak: "break-word" }}>
+          <Stack
+            spacing={1.5}
+            role="list"
+            aria-label="Document ingestion and clearance records"
+            sx={{ display: { xs: "flex", md: "none" } }}
+          >
+            {section.data.map((record) => {
+              const isSelected = selectedVersionId === record.version_id;
+              return (
+                <Paper
+                  key={record.version_id}
+                  role="listitem"
+                  variant="outlined"
+                  sx={{
+                    p: 2,
+                    borderRadius: 2,
+                    bgcolor: isSelected ? "action.selected" : "background.paper",
+                    borderColor: isSelected ? "primary.main" : "divider",
+                  }}
+                >
+                  <Stack spacing={1.1}>
+                    <Box sx={{ minWidth: 0 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, wordBreak: "break-word" }}>
+                        {record.title}
+                      </Typography>
+                      <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+                        {record.reference_number || "No reference"} · {record.category}
+                      </Typography>
+                    </Box>
+
+                    <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap" }}>
+                      <ClearanceBadge level={record.clearance_level} />
+                      <ProcessingStatusChip status={record.processing_status} />
+                      {record.archive_review_status && (
+                        <ReviewStatusChip status={record.archive_review_status} />
+                      )}
+                    </Stack>
+
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                      {record.uploader_office || "Office unspecified"} ·{" "}
+                      {formatAuditDateTime(record.uploaded_at)}
+                    </Typography>
+
+                    <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        onClick={() => onInspect(record)}
+                        startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 15 }} />}
+                      >
+                        Inspect Record
+                      </Button>
+                    </Box>
+                  </Stack>
+                </Paper>
+              );
+            })}
+          </Stack>
+
+          <TableContainer
+            component={Paper}
+            variant="outlined"
+            sx={{
+              display: { xs: "none", md: "block" },
+              borderRadius: 2,
+              borderColor: "divider",
+              bgcolor: "background.paper",
+            }}
+          >
+            <Table size="small" aria-label="Document ingestion and clearance ledger">
+              <TableHead>
+                <TableRow sx={{ bgcolor: "action.hover" }}>
+                  <TableCell scope="col">Document &amp; Reference</TableCell>
+                  <TableCell scope="col">Clearance</TableCell>
+                  <TableCell scope="col">Pipeline</TableCell>
+                  <TableCell scope="col">Archive Review</TableCell>
+                  <TableCell scope="col">Office &amp; Timestamp</TableCell>
+                  <TableCell scope="col" align="right">
+                    Actions
+                  </TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {section.data.map((record) => {
+                  const isSelected = selectedVersionId === record.version_id;
+                  return (
+                    <TableRow
+                      key={record.version_id}
+                      hover
+                      selected={isSelected}
+                      tabIndex={0}
+                      onClick={() => onInspect(record)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onInspect(record);
+                        }
+                      }}
+                      sx={{
+                        cursor: "pointer",
+                        "&:focus-visible": {
+                          outline: "2px solid",
+                          outlineColor: "primary.main",
+                          outlineOffset: -2,
+                        },
+                      }}
+                    >
+                      <TableCell sx={{ maxWidth: 320 }}>
+                        <Typography
+                          variant="body2"
+                          noWrap
+                          sx={{ fontWeight: 700, fontSize: "0.83rem" }}
+                        >
                           {record.title}
                         </Typography>
-                        <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
-                          {record.reference_number || "No reference"} · {record.category}
+                        <Typography
+                          variant="caption"
+                          noWrap
+                          sx={{ color: "text.secondary", display: "block" }}
+                        >
+                          {record.reference_number || "No ref"} · {record.category}
+                          {record.document_type ? ` · ${record.document_type}` : ""}
                         </Typography>
-                      </Box>
+                      </TableCell>
 
-                      <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap" }}>
+                      <TableCell>
                         <ClearanceBadge level={record.clearance_level} />
+                      </TableCell>
+
+                      <TableCell>
                         <ProcessingStatusChip status={record.processing_status} />
-                        {record.archive_review_status && (
-                          <ReviewStatusChip status={record.archive_review_status} />
-                        )}
-                      </Stack>
+                      </TableCell>
 
-                      <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                        {record.uploader_office || "Office unspecified"} ·{" "}
-                        {formatAuditDateTime(record.uploaded_at)}
-                      </Typography>
+                      <TableCell>
+                        <ReviewStatusChip status={record.archive_review_status} />
+                      </TableCell>
 
-                      <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
+                      <TableCell>
+                        <Typography variant="body2" noWrap sx={{ fontSize: "0.78rem", fontWeight: 600 }}>
+                          {record.uploader_office || "Unspecified office"}
+                        </Typography>
+                        <Typography
+                          variant="caption"
+                          noWrap
+                          sx={{ color: "text.secondary", display: "block" }}
+                        >
+                          {formatAuditDateTime(record.uploaded_at)}
+                        </Typography>
+                      </TableCell>
+
+                      <TableCell align="right">
                         <Button
                           size="small"
-                          variant="outlined"
-                          onClick={() => onInspect(record)}
-                          startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 15 }} />}
-                        >
-                          Inspect Record
-                        </Button>
-                      </Box>
-                    </Stack>
-                  </Paper>
-                );
-              })}
-            </Stack>
-          ) : (
-            <TableContainer
-              component={Paper}
-              variant="outlined"
-              sx={{ borderRadius: 2, borderColor: "divider", bgcolor: "background.paper" }}
-            >
-              <Table size="small" aria-label="Document ingestion and clearance ledger">
-                <TableHead>
-                  <TableRow sx={{ bgcolor: "action.hover" }}>
-                    <TableCell scope="col">Document &amp; Reference</TableCell>
-                    <TableCell scope="col">Clearance</TableCell>
-                    <TableCell scope="col">Pipeline</TableCell>
-                    <TableCell scope="col">Archive Review</TableCell>
-                    <TableCell scope="col">Office &amp; Timestamp</TableCell>
-                    <TableCell scope="col" align="right">
-                      Actions
-                    </TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {section.data.map((record) => {
-                    const isSelected = selectedVersionId === record.version_id;
-                    return (
-                      <TableRow
-                        key={record.version_id}
-                        hover
-                        selected={isSelected}
-                        tabIndex={0}
-                        onClick={() => onInspect(record)}
-                        onKeyDown={(e) => {
-                          if (e.target !== e.currentTarget) return;
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
+                          variant="text"
+                          onClick={(e) => {
+                            e.stopPropagation();
                             onInspect(record);
-                          }
-                        }}
-                        sx={{
-                          cursor: "pointer",
-                          "&:focus-visible": {
-                            outline: "2px solid",
-                            outlineColor: "primary.main",
-                            outlineOffset: -2,
-                          },
-                        }}
-                      >
-                        <TableCell sx={{ maxWidth: 320 }}>
-                          <Typography
-                            variant="body2"
-                            noWrap
-                            sx={{ fontWeight: 700, fontSize: "0.83rem" }}
-                          >
-                            {record.title}
-                          </Typography>
-                          <Typography
-                            variant="caption"
-                            noWrap
-                            sx={{ color: "text.secondary", display: "block" }}
-                          >
-                            {record.reference_number || "No ref"} · {record.category}
-                            {record.document_type ? ` · ${record.document_type}` : ""}
-                          </Typography>
-                        </TableCell>
-
-                        <TableCell>
-                          <ClearanceBadge level={record.clearance_level} />
-                        </TableCell>
-
-                        <TableCell>
-                          <ProcessingStatusChip status={record.processing_status} />
-                        </TableCell>
-
-                        <TableCell>
-                          <ReviewStatusChip status={record.archive_review_status} />
-                        </TableCell>
-
-                        <TableCell>
-                          <Typography variant="body2" noWrap sx={{ fontSize: "0.78rem", fontWeight: 600 }}>
-                            {record.uploader_office || "Unspecified office"}
-                          </Typography>
-                          <Typography
-                            variant="caption"
-                            noWrap
-                            sx={{ color: "text.secondary", display: "block" }}
-                          >
-                            {formatAuditDateTime(record.uploaded_at)}
-                          </Typography>
-                        </TableCell>
-
-                        <TableCell align="right">
-                          <Button
-                            size="small"
-                            variant="text"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onInspect(record);
-                            }}
-                            startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 15 }} />}
-                            sx={{ fontSize: "0.76rem" }}
-                          >
-                            Inspect
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </TableContainer>
-          )}
+                          }}
+                          startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 15 }} />}
+                          sx={{ fontSize: "0.76rem" }}
+                        >
+                          Inspect
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </TableContainer>
         </>
       )}
     </Stack>

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
@@ -39,10 +39,44 @@ import AuditRecordDrawer, {
 } from "@/components/admin/audit/AuditRecordDrawer";
 
 type AuditTabIndex = 0 | 1 | 2 | 3;
+type AuditTabSlug = "ingestions" | "decisions" | "vault" | "events";
+
+const TAB_SLUGS: readonly AuditTabSlug[] = ["ingestions", "decisions", "vault", "events"];
+
+function slugToTabIndex(slug: string | null): AuditTabIndex {
+  const idx = slug ? TAB_SLUGS.indexOf(slug as AuditTabSlug) : -1;
+  return idx >= 0 ? (idx as AuditTabIndex) : 0;
+}
 
 export default function AdminAuditPage(props: { disableCustomTheme?: boolean }) {
   const { user } = useAuth();
   const effectiveRole = getDefaultRole(user);
+
+  const [activeTab, setActiveTab] = useState<AuditTabIndex>(0);
+  const [inspectTarget, setInspectTarget] = useState<AuditInspectTarget | null>(null);
+  const [liveStatusMessage, setLiveStatusMessage] = useState("");
+
+  // Sync active tab with URL query (?tab=ingestions|decisions|vault|events)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncFromUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      setActiveTab(slugToTabIndex(params.get("tab")));
+    };
+    syncFromUrl();
+    window.addEventListener("popstate", syncFromUrl);
+    return () => window.removeEventListener("popstate", syncFromUrl);
+  }, []);
+
+  const handleSelectTab = useCallback((next: AuditTabIndex) => {
+    setActiveTab(next);
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (next === 0) params.delete("tab");
+    else params.set("tab", TAB_SLUGS[next]);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    window.history.replaceState(null, "", `${window.location.pathname}${qs}`);
+  }, []);
 
   const {
     isAuthLoading,
@@ -55,6 +89,7 @@ export default function AdminAuditPage(props: { disableCustomTheme?: boolean }) 
     totalVaultCount,
     ingestions,
     totalIngestionsCount,
+    isIngestionsCapped,
     ingestionSearch,
     setIngestionSearch,
     clearanceFilter,
@@ -71,6 +106,8 @@ export default function AdminAuditPage(props: { disableCustomTheme?: boolean }) 
     resetIngestionFilters,
     reviewDecisions,
     totalDecisionsCount,
+    isDecisionsCapped,
+    hasLoadedDecisions,
     decisionStatus,
     setDecisionStatus,
     decisionSearch,
@@ -88,11 +125,7 @@ export default function AdminAuditPage(props: { disableCustomTheme?: boolean }) 
     refreshIngestions,
     refreshReviewDecisions,
     refreshRetentionVault,
-  } = useAdminAudit();
-
-  const [activeTab, setActiveTab] = useState<AuditTabIndex>(0);
-  const [inspectTarget, setInspectTarget] = useState<AuditInspectTarget | null>(null);
-  const [liveStatusMessage, setLiveStatusMessage] = useState("");
+  } = useAdminAudit({ reviewDecisionsEnabled: activeTab === 1 });
 
   const handleRefreshAll = async () => {
     setLiveStatusMessage("Refreshing audit and compliance data...");
@@ -103,6 +136,8 @@ export default function AdminAuditPage(props: { disableCustomTheme?: boolean }) 
   const kpiErrorMessages = [
     reviewSummary.error ? `Review summary: ${reviewSummary.error}` : null,
     classificationQuality.error ? `Classification quality: ${classificationQuality.error}` : null,
+    ingestions.error ? `Recent ingestions: ${ingestions.error}` : null,
+    retentionVault.error ? `Retention vault: ${retentionVault.error}` : null,
   ].filter(Boolean);
 
   return (
@@ -234,11 +269,13 @@ export default function AdminAuditPage(props: { disableCustomTheme?: boolean }) 
                 reviewSummary={reviewSummary}
                 classificationQuality={classificationQuality}
                 clearanceBreakdown={clearanceBreakdown}
+                isIngestionsCapped={isIngestionsCapped}
                 ingestionsLoading={ingestions.isLoading}
                 ingestionsError={ingestions.error}
                 vaultCount={totalVaultCount}
                 vaultLoading={retentionVault.isLoading}
                 vaultError={retentionVault.error}
+                onSelectTab={handleSelectTab}
               />
 
               {kpiErrorMessages.length > 0 && (
@@ -252,6 +289,8 @@ export default function AdminAuditPage(props: { disableCustomTheme?: boolean }) 
                       onClick={() => {
                         if (reviewSummary.error) refreshReviewSummary();
                         if (classificationQuality.error) refreshClassificationQuality();
+                        if (ingestions.error) refreshIngestions();
+                        if (retentionVault.error) refreshRetentionVault();
                       }}
                     >
                       Retry
@@ -277,7 +316,7 @@ export default function AdminAuditPage(props: { disableCustomTheme?: boolean }) 
                 <Box sx={{ borderBottom: "1px solid", borderColor: "divider", px: { xs: 1, sm: 2 } }}>
                   <Tabs
                     value={activeTab}
-                    onChange={(_, next: AuditTabIndex) => setActiveTab(next)}
+                    onChange={(_, next: AuditTabIndex) => handleSelectTab(next)}
                     variant="scrollable"
                     scrollButtons="auto"
                     allowScrollButtonsMobile
@@ -298,14 +337,18 @@ export default function AdminAuditPage(props: { disableCustomTheme?: boolean }) 
                       aria-controls="audit-tabpanel-0"
                       icon={<Inventory2OutlinedIcon sx={{ fontSize: 17 }} />}
                       iconPosition="start"
-                      label={`Ingestion & Clearance (${totalIngestionsCount})`}
+                      label={`Ingestion & Clearance (${totalIngestionsCount}${isIngestionsCapped ? "+" : ""})`}
                     />
                     <Tab
                       id="audit-tab-1"
                       aria-controls="audit-tabpanel-1"
                       icon={<FactCheckOutlinedIcon sx={{ fontSize: 17 }} />}
                       iconPosition="start"
-                      label="Review Decisions"
+                      label={
+                        hasLoadedDecisions
+                          ? `Review Decisions (${totalDecisionsCount}${isDecisionsCapped ? "+" : ""})`
+                          : "Review Decisions"
+                      }
                     />
                     <Tab
                       id="audit-tab-2"
@@ -335,6 +378,7 @@ export default function AdminAuditPage(props: { disableCustomTheme?: boolean }) 
                       <IngestionLedgerSection
                         section={ingestions}
                         totalCount={totalIngestionsCount}
+                        isCapped={isIngestionsCapped}
                         selectedVersionId={
                           inspectTarget?.kind === "ingestion"
                             ? inspectTarget.record.version_id
@@ -370,6 +414,7 @@ export default function AdminAuditPage(props: { disableCustomTheme?: boolean }) 
                       <ReviewDecisionsSection
                         section={reviewDecisions}
                         totalCount={totalDecisionsCount}
+                        isCapped={isDecisionsCapped}
                         selectedProposalId={
                           inspectTarget?.kind === "decision" ? inspectTarget.record.id : null
                         }

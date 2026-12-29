@@ -24,6 +24,13 @@ _PERMISSION_ALIASES = {
 logger = logging.getLogger(__name__)
 
 
+ADMIN_ROLE_IDS = frozenset({1, 3})
+
+
+def is_records_admin(user: Users) -> bool:
+    return user.is_superuser or getattr(user, "system_role_id", None) in ADMIN_ROLE_IDS
+
+
 def has_permission(granted: set[str], permission: str) -> bool:
     return (
         ("*" in granted and not permission.startswith(RECORDS_NAMESPACES))
@@ -103,6 +110,12 @@ def vault_document_filter(user: Users) -> ColumnElement[bool]:
         func.lower(cast(DocumentModel.clearance_level, String)).in_(principal.levels),
         _document_grant(principal),
     )
+
+
+def restorable_document_filter(user: Users) -> ColumnElement[bool]:
+    ownership = DocumentModel.created_by_id == user.id
+    can_write = has_permission(get_user_permissions(user), WRITE_DOCUMENTS)
+    return and_(vault_document_filter(user), true() if can_write else ownership)
 
 
 def clearance_rank(level: ClearanceLevel | str) -> int:

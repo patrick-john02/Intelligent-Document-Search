@@ -24,8 +24,9 @@ import type { ApiDocument } from "@/lib/documentsApi";
 import {
   formatAuditDateOnly,
   formatAuditDateTime,
+  formatUploadTimeSource,
   getDocumentUploaderName,
-} from "./useAdminAudit";
+} from "./auditUtils";
 import {
   ClearanceBadge,
   ProcessingStatusChip,
@@ -160,13 +161,7 @@ export default function AuditRecordDrawer({ target, onClose }: AuditRecordDrawer
                     <InfoRow label="Timestamp" value={formatAuditDateTime(target.record.uploaded_at)} />
                     <InfoRow
                       label="Timestamp Source"
-                      value={
-                        target.record.upload_time_source === "version_upload"
-                          ? "Version upload"
-                          : target.record.upload_time_source === "document_created"
-                            ? "Document record created"
-                            : "—"
-                      }
+                      value={formatUploadTimeSource(target.record.upload_time_source)}
                     />
                   </Stack>
                 </Paper>
@@ -320,7 +315,7 @@ export default function AuditRecordDrawer({ target, onClose }: AuditRecordDrawer
                   size="small"
                   variant="outlined"
                   component={Link}
-                  href="/documents"
+                  href="/documents?vault=1"
                   startIcon={<FolderOpenOutlinedIcon sx={{ fontSize: 15 }} />}
                   sx={{ alignSelf: "flex-start" }}
                 >

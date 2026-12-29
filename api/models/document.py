@@ -28,11 +28,16 @@ class DocumentStatus(Base):
 
 class DocumentModel(Base):
     __tablename__= "documents"
+    __table_args__ = (UniqueConstraint("physical_barcode", name="uq_documents_physical_barcode"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     title: Mapped[str] = mapped_column(String(255))
     department_order: Mapped[str] = mapped_column(String(255))
     series_years: Mapped[date] = mapped_column(Date)
     physical_shelf_location: Mapped[str] = mapped_column(String(255))
+    physical_barcode: Mapped[str | None] = mapped_column(String(100))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", name="fk_documents_deleted_by"))
+    deleted_by: Mapped["Users | None"] = relationship(foreign_keys=[deleted_by_id], lazy="selectin")
     
 
     versions: Mapped[list["DocumentVersion"]] = relationship(back_populates="document", lazy="selectin")
@@ -49,7 +54,7 @@ class DocumentModel(Base):
 
 
     created_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
-    created_by: Mapped["Users"] = relationship(back_populates="created_documents", lazy="selectin")
+    created_by: Mapped["Users"] = relationship(back_populates="created_documents", foreign_keys=[created_by_id], lazy="selectin")
     
     audit_logs: Mapped[list["DocumentAuditLogs"]] = relationship(back_populates="document")
 
@@ -209,6 +214,13 @@ class DocumentTagAssignments(Base):
 
 class DocumentCategory(Base):
     __tablename__ = "document_category"
+    __table_args__ = (
+        Index(
+            "uq_document_category_normalized_name",
+            text("lower(regexp_replace(name, '^[[:space:]]+|[[:space:]]+$', '', 'g'))"),
+            unique=True,
+        ).ddl_if(dialect="postgresql"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(255))
     
@@ -223,18 +235,50 @@ class DocumentAuditLogs(Base):
     __tablename__ = "document_audit_logs"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     actions: Mapped[str] = mapped_column(String(255))
-    query_text: Mapped[str] = mapped_column(Text)
-    ip_address: Mapped[str] = mapped_column(String(255))
-    user_agent: Mapped[str] = mapped_column(String(255))
-    created_at: Mapped[datetime] = mapped_column(DateTime)
+    query_text: Mapped[str | None] = mapped_column(Text)
+    ip_address: Mapped[str | None] = mapped_column(String(255))
+    user_agent: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    document_version_id: Mapped[int | None] = mapped_column(ForeignKey("document_version.id", name="fk_audit_document_version"))
+    clearance_level: Mapped[str | None] = mapped_column(String(32))
+    details: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     access_granted: Mapped[bool] = mapped_column(Boolean)
 
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     users: Mapped["Users"] = relationship(back_populates="d_audit_logs")
 
     document_id: Mapped[int | None] = mapped_column(ForeignKey("documents.id"))
-    document: Mapped["DocumentModel"] = relationship(back_populates="audit_logs")
+    document: Mapped["DocumentModel | None"] = relationship(back_populates="audit_logs")
 
+    __table_args__ = (
+        Index("ix_document_audit_time", created_at.desc(), id.desc()),
+        Index("ix_document_audit_document_time", document_id, created_at.desc()),
+        Index("ix_document_audit_user_time", user_id, created_at.desc()),
+        Index("ix_document_audit_action_access", actions, access_granted),
+    )
+
+
+
+class DocumentCustody(Base):
+    __tablename__ = "document_custody_logs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("documents.id"))
+    holder_name: Mapped[str] = mapped_column(String(255))
+    holder_office: Mapped[str | None] = mapped_column(String(255))
+    checked_out_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    checked_out_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    returned_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    returned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    notes: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (
+        Index("ix_custody_document_history", "document_id", id.desc()),
+        Index(
+            "uq_custody_active_document", "document_id", unique=True,
+            postgresql_where=returned_at.is_(None), sqlite_where=returned_at.is_(None),
+        ),
+    )
 
 
 class DocumentChunks(Base):

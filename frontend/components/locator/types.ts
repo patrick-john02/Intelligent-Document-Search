@@ -1,25 +1,33 @@
-export interface PhysicalDocumentItem {
-  id: string;
-  title: string;
-  orderNo: string;
-  seriesYear: number | string;
-  category: string;
-  cabinet: string;
-  shelf: string;
-  shelfLevel: number; // 1 to 4
-  binder: string;
-  barcode: string;
-  clearance: "Public" | "Internal" | "Restricted" | "Confidential";
-  status: "On Shelf" | "Checked Out" | "Under Audit";
-  custodyOfficer?: string;
+import type { ArchiveDocument } from "@/components/documents/types";
+
+export const UNASSIGNED_CABINET_KEY = "__UNASSIGNED_CABINET__";
+export const UNSPECIFIED_SHELF_KEY = "__UNSPECIFIED_SHELF__";
+
+export interface LocatorShelfTier {
+  key: string;
+  label: string;
+  tierNumber: number | null;
+  isUnspecified: boolean;
+  documentCount: number;
+  binders: string[];
+  documents: ArchiveDocument[];
 }
 
-export interface CabinetUnit {
-  id: string;
-  name: string;
-  room: string;
-  totalCapacity: number;
-  currentCount: number;
-  primaryCategory: string;
+export interface LocatorCabinet {
+  key: string;
+  label: string;
+  isUnassigned: boolean;
+  documentCount: number;
   shelvesCount: number;
+  primaryCategory: string;
+  restrictedCount: number;
+  shelves: LocatorShelfTier[];
+}
+
+export interface LocatorSearchMatch {
+  document: ArchiveDocument;
+  cabinetKey: string;
+  cabinetLabel: string;
+  shelfKey: string;
+  shelfLabel: string;
 }

@@ -46,6 +46,7 @@ const ROUTE_MAP: Record<string, RouteMeta> = {
   "/uploads": { section: "My Workspace", page: "My Uploads", title: "My Uploads" },
   "/bookmarks": { section: "My Workspace", page: "Saved Directives", title: "Saved Directives" },
   "/profile": { section: "Account", page: "My Profile", title: "My Profile" },
+  "/settings": { section: "System & Settings", page: "Office Settings", title: "Office Settings" },
   "/help": { section: "My Workspace", page: "Search Guide", title: "Search Guide" },
   "/admin/approvals": { section: "Administration", page: "Document Approvals", title: "Document Approvals" },
   "/admin/users": { section: "Administration", page: "User Management", title: "User Management" },

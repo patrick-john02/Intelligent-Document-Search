@@ -31,6 +31,7 @@ const ROUTE_MAP: Record<string, RouteMeta> = {
   "/locator": { section: "Records & Search", page: "Physical Locator" },
   "/uploads": { section: "My Workspace", page: "My Uploads" },
   "/bookmarks": { section: "My Workspace", page: "Saved Directives" },
+  "/settings": { section: "System & Settings", page: "Office Settings" },
   "/help": { section: "My Workspace", page: "Search Guide" },
   "/admin/approvals": { section: "Administration", page: "Document Approvals" },
   "/admin/users": { section: "Administration", page: "User Management" },

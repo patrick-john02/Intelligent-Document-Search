@@ -91,7 +91,7 @@ covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
 min_cases = 5
 
 [[tests]]
-id = "test/test_document_views.py::test_vault_listing_and_restore_use_distinct_grants"
+id = "test/test_document_views.py::test_vault_listing_matches_restore_scope"
 kind = "db"
 covers = ["P0.3", "P0.6", "P0.7", "P0.8", "P0.9", "P0.10", "P0.11"]
 min_cases = 4
@@ -430,4 +430,64 @@ min_cases = 1
 id = "test/test_retrieval_access.py::test_runner_uses_uploader_principal_and_restores_context"
 kind = "unit"
 covers = ["D23", "D25", "P0.12"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_document_audit_and_custody.py::test_audit_scope_applies_to_list_export_and_ingestions"
+kind = "db"
+covers = ["Audit administration and document clearance"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_document_audit_and_custody.py::test_review_notes_and_pagination_respect_admin_and_document_scope"
+kind = "db"
+covers = ["Review note privacy and document clearance"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_document_audit_and_custody.py::test_custody_and_vault_preserve_scope_and_history"
+kind = "db"
+covers = ["Custody authorization and vault clearance"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_office_settings.py::test_settings_admin_boundary_and_runtime_allowlist"
+kind = "db"
+covers = ["Office settings authorization and secret-free runtime telemetry"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_office_settings.py::test_settings_persist_and_enforce_default_intake_clearance"
+kind = "db"
+covers = ["Office settings persistence, audit attribution, and upload clearance"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_office_settings.py::test_category_normalization_conflicts_and_audit"
+kind = "db"
+covers = ["Category authorization, concurrency, and audit attribution"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_database_health.py::test_database_health_requires_super_admin_and_audits_denial"
+kind = "db"
+covers = ["Super Admin database health authorization and audited denial"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_database_health.py::test_database_health_redis_outage_keeps_postgres_metrics_and_secrets_private"
+kind = "db"
+covers = ["Database diagnostics outage containment and secret-free responses"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_database_health.py::test_database_health_missing_vector_tables_and_null_pool"
+kind = "db"
+covers = ["Database diagnostics with uninitialized vector storage"]
+min_cases = 1
+
+[[tests]]
+id = "test/test_database_health.py::test_database_health_vector_lock_preserves_other_probes"
+kind = "db"
+covers = ["Read-only diagnostics under vector table contention"]
 min_cases = 1

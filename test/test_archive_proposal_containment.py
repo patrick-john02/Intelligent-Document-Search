@@ -7,7 +7,8 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from api.models.document import ArchiveProposal, DocumentModel
+from api.models.document import ArchiveProposal, DocumentAuditLogs, DocumentModel
+from sqlalchemy import select
 from api.views import archive_review_views
 from test.test_search_api import postgres  # noqa: F401
 
@@ -97,7 +98,7 @@ async def test_accept_uses_sanitized_values_and_preserves_proposal(proposal_api,
     response = await client.post(f"{proposal_id}/accept", json={})
     assert response.status_code == 200, response.text
     assert response.json()["final_values"] == {
-        "title": "Archive", "document_type": "communication", "series_year": 2024,
+        "title": "Archive", "document_type": "communication", "series_year": 2023,
         "department_order": "REF-2", "physical_shelf_location": "Cabinet A \u2022 Shelf 2",
     }
     confirm.assert_awaited_once_with(21, "communication", 1)
@@ -105,8 +106,11 @@ async def test_accept_uses_sanitized_values_and_preserves_proposal(proposal_api,
         document = await db.get(DocumentModel, 2)
         assert document.title == "Archive"
         assert document.department_order == "REF-2"
-        assert document.series_years.year == 2024
+        assert document.series_years.year == 2023
         assert (await db.get(ArchiveProposal, proposal_id)).proposal == stored
+        event = (await db.scalars(select(DocumentAuditLogs))).one()
+        assert (event.actions, event.document_id, event.document_version_id) == ("archive_accept", 2, 21)
+        assert event.details == {"proposal_id": proposal_id}
 
 
 @pytest.mark.parametrize("model", ["ml-fast-path", "fixture-llm"])

@@ -58,6 +58,24 @@ export interface UploadedDocument {
 
 export const listCategories = () => api.get<DocumentCategory[]>("/categories/list");
 
+// POST /api/categories/create (Form param: name; requires MANAGE_CATEGORIES)
+export const createCategory = (name: string) => {
+  const form = new FormData();
+  form.append("name", name.trim());
+  return api.post<DocumentCategory>("/categories/create", form);
+};
+
+// PATCH /api/categories/{id}/update (Form param: name; requires MANAGE_CATEGORIES)
+export const updateCategory = (categoryId: number, name: string) => {
+  const form = new FormData();
+  form.append("name", name.trim());
+  return api.patch<DocumentCategory>(`/categories/${categoryId}/update`, form);
+};
+
+// PATCH /api/categories/{id}/delete (204 No Content; 409 if category is in use)
+export const deleteCategory = (categoryId: number) =>
+  api.patch<void>(`/categories/${categoryId}/delete`);
+
 // POST /api/documents/upload (multipart form; field names must match the FastAPI Form(...) params)
 export const uploadDocument = (file: File, meta: UploadMetadata) => {
   const form = new FormData();
@@ -130,6 +148,20 @@ export const getAllDocuments = () => api.get<ApiDocument[]>("/documents/all");
 
 export const getDocument = (documentId: number, signal?: AbortSignal) =>
   api.get<ApiDocument>(`/documents/${documentId}`, { signal });
+
+// Matches DocumentUpdateSchema in api/schema/document_schema.py
+export interface DocumentUpdatePayload {
+  title?: string;
+  department_order?: string;
+  physical_shelf_location?: string;
+  document_status_id?: number | null;
+  document_category_id?: number;
+  clearance_level?: ClearanceLevelValue;
+}
+
+// PATCH /api/documents/{id}/update: owner or WRITE_DOCUMENTS within clearance scope
+export const updateDocument = (documentId: number, payload: DocumentUpdatePayload) =>
+  api.patch<DocumentUpdatePayload>(`/documents/${documentId}/update`, payload);
 
 // ---------- Soft delete / Retention Vault ----------
 

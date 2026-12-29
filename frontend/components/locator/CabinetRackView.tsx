@@ -2,40 +2,36 @@
 
 import React from "react";
 import Box from "@mui/material/Box";
-import Paper from "@mui/material/Paper";
-import Typography from "@mui/material/Typography";
-import Stack from "@mui/material/Stack";
-import LinearProgress from "@mui/material/LinearProgress";
 import Chip from "@mui/material/Chip";
+import LinearProgress from "@mui/material/LinearProgress";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
+import { alpha } from "@mui/material/styles";
+import LayersOutlinedIcon from "@mui/icons-material/LayersOutlined";
+import type { LocatorCabinet } from "./types";
 
 interface CabinetRackViewProps {
-  cabinetName: string;
-  selectedShelfLevel: number;
-  onSelectShelfLevel: (level: number) => void;
-  shelfStats: {
-    level: number;
-    name: string;
-    filesCount: number;
-    capacity: number;
-    binderRange: string;
-  }[];
+  cabinet: LocatorCabinet;
+  selectedShelfKey: string;
+  onSelectShelf: (shelfKey: string) => void;
 }
 
 export default function CabinetRackView({
-  cabinetName,
-  selectedShelfLevel,
-  onSelectShelfLevel,
-  shelfStats,
+  cabinet,
+  selectedShelfKey,
+  onSelectShelf,
 }: CabinetRackViewProps) {
-  // Sort from Level 4 (Top) down to Level 1 (Bottom) to physically mimic a cabinet
-  const sortedTiers = [...shelfStats].sort((a, b) => b.level - a.level);
+  const totalInCabinet = Math.max(cabinet.documentCount, 1);
 
   return (
     <Paper
       variant="outlined"
+      component="section"
+      aria-label={`${cabinet.label} shelf tiers`}
       sx={{
         p: 2,
-        borderRadius: 1,
+        borderRadius: 2,
         bgcolor: "background.paper",
         borderColor: "divider",
         width: "100%",
@@ -43,80 +39,145 @@ export default function CabinetRackView({
         flexDirection: "column",
       }}
     >
-      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 1.5 }}>
-        <Box>
-          <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
-            {cabinetName} • Physical Tier Elevation
+      <Box
+        sx={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "flex-start",
+          flexWrap: "wrap",
+          gap: 1,
+          mb: 1.5,
+        }}
+      >
+        <Box sx={{ minWidth: 0 }}>
+          <Typography variant="subtitle2" sx={{ fontWeight: 800, wordBreak: "break-word" }}>
+            {cabinet.label} · Shelf Elevation
           </Typography>
-          <Typography variant="caption" sx={{ color: "text.secondary" }}>
-            Select a shelf tier to inspect filed binders and check-out custody.
+          <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+            {cabinet.isUnassigned
+              ? "Records missing a cabinet assignment in their physical shelf coordinate."
+              : "Select a shelf tier to inspect filed binders and digital copies."}
           </Typography>
         </Box>
         <Chip
-          label="4 Vertical Shelves"
+          icon={<LayersOutlinedIcon sx={{ fontSize: 13 }} />}
+          label={`${cabinet.shelves.length} Shelf ${cabinet.shelves.length === 1 ? "Tier" : "Tiers"}`}
           size="small"
           variant="outlined"
-          sx={{ height: 20, fontSize: "0.68rem", fontWeight: 700, borderRadius: 1 }}
+          sx={{ height: 22, fontSize: "0.7rem", fontWeight: 700, borderRadius: 1 }}
         />
       </Box>
 
-      {/* Visual Cabinet Rack: Tiers stacked top-to-bottom */}
+      {/* Visual Cabinet Rack: Shelf tiers stacked top-to-bottom */}
       <Stack spacing={1.25}>
-        {sortedTiers.map((tier) => {
-          const isSelected = selectedShelfLevel === tier.level;
-          const percentUsed = Math.round((tier.filesCount / tier.capacity) * 100);
+        {cabinet.shelves.map((tier) => {
+          const isSelected = selectedShelfKey === tier.key;
+          const sharePercent = Math.round((tier.documentCount / totalInCabinet) * 100);
+          const binderPreview =
+            tier.binders.length === 0
+              ? "No binder ref recorded"
+              : tier.binders.length <= 3
+                ? tier.binders.join(", ")
+                : `${tier.binders.slice(0, 3).join(", ")} +${tier.binders.length - 3} more`;
 
           return (
             <Paper
-              key={tier.level}
+              key={tier.key}
               component="button"
-              onClick={() => onSelectShelfLevel(tier.level)}
+              type="button"
+              aria-pressed={isSelected}
+              onClick={() => onSelectShelf(tier.key)}
               variant="outlined"
               sx={{
                 p: 1.5,
                 textAlign: "left",
-                borderRadius: 1,
-                bgcolor: isSelected ? "action.selected" : "action.hover",
-                border: "1px solid",
+                borderRadius: 1.5,
+                bgcolor: isSelected ? "action.selected" : "background.default",
                 borderColor: isSelected ? "primary.main" : "divider",
                 borderLeft: isSelected ? "4px solid" : "1px solid",
                 borderLeftColor: isSelected ? "primary.main" : "divider",
                 cursor: "pointer",
-                transition: "all 0.15s ease",
+                transition: "border-color 0.15s ease, background-color 0.15s ease",
                 width: "100%",
                 display: "block",
-                "&:hover": { borderColor: "primary.main" },
+                color: "inherit",
+                "&:hover": { borderColor: "primary.main", bgcolor: "action.hover" },
+                "&:focus-visible": {
+                  outline: "2px solid",
+                  outlineColor: "primary.main",
+                  outlineOffset: 2,
+                },
               }}
             >
-              <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 0.5 }}>
-                <Typography variant="subtitle2" sx={{ fontWeight: 700, fontSize: "0.85rem", color: isSelected ? "primary.main" : "text.primary" }}>
-                  {tier.name} (Tier {tier.level})
+              <Box
+                sx={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 1,
+                  mb: 0.6,
+                }}
+              >
+                <Typography
+                  variant="subtitle2"
+                  sx={{
+                    fontWeight: 700,
+                    fontSize: "0.84rem",
+                    color: isSelected ? "primary.main" : "text.primary",
+                    wordBreak: "break-word",
+                  }}
+                >
+                  {tier.label}
+                  {tier.tierNumber !== null ? ` · Tier ${tier.tierNumber}` : ""}
                 </Typography>
-                <Typography variant="caption" sx={{ fontWeight: 700, color: "text.secondary" }}>
-                  {tier.filesCount} / {tier.capacity} Files ({percentUsed}%)
+                <Typography
+                  variant="caption"
+                  sx={{ fontWeight: 700, color: "text.secondary", flexShrink: 0 }}
+                >
+                  {tier.documentCount} {tier.documentCount === 1 ? "file" : "files"} ({sharePercent}%)
                 </Typography>
               </Box>
 
               <LinearProgress
                 variant="determinate"
-                value={percentUsed}
+                value={sharePercent}
+                aria-label={`${tier.label} holds ${sharePercent}% of files in ${cabinet.label}`}
                 sx={{
                   height: 6,
                   borderRadius: 1,
                   mb: 0.75,
-                  bgcolor: (theme) => (theme.palette.mode === "dark" ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)"),
+                  bgcolor: (theme) => alpha(theme.palette.text.primary, 0.08),
                   "& .MuiLinearProgress-bar": {
-                    bgcolor: percentUsed > 90 ? "warning.main" : "primary.main",
+                    bgcolor: tier.isUnspecified ? "warning.main" : "primary.main",
                   },
                 }}
               />
 
-              <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <Typography variant="caption" sx={{ color: "text.secondary", fontSize: "0.7rem" }}>
-                  Assigned Range: {tier.binderRange}
+              <Box
+                sx={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 1,
+                }}
+              >
+                <Typography
+                  variant="caption"
+                  noWrap
+                  sx={{ color: "text.secondary", fontSize: "0.72rem", minWidth: 0 }}
+                >
+                  {binderPreview}
                 </Typography>
-                <Typography variant="caption" sx={{ fontWeight: 600, color: isSelected ? "primary.main" : "text.secondary", fontSize: "0.7rem" }}>
-                  {isSelected ? "Active Selection" : "Click to view files"}
+                <Typography
+                  variant="caption"
+                  sx={{
+                    fontWeight: 600,
+                    color: isSelected ? "primary.main" : "text.secondary",
+                    fontSize: "0.7rem",
+                    flexShrink: 0,
+                  }}
+                >
+                  {isSelected ? "Selected" : "Inspect"}
                 </Typography>
               </Box>
             </Paper>

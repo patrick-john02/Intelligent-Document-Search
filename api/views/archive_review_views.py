@@ -1,12 +1,13 @@
 from copy import deepcopy
 from math import isfinite
+from typing import Annotated
 import re
 
 from fastapi import(
-    HTTPException, status, APIRouter, Depends, Query
+    HTTPException, status, APIRouter, Depends, Query, Request
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 from datetime import datetime, date
 
@@ -15,7 +16,13 @@ from datetime import datetime, date
 from api.models.users import Users
 from core.dependencies import get_db
 from core.security import get_current_active_user, get_user_permissions, get_user
-from tools.access.permissions import archive_review_document_filters, readable_documents_filter
+from tools.access.permissions import (
+    archive_review_document_filters, is_records_admin, readable_documents_filter,
+)
+from api.document_audit import add_document_event, record_denial
+from api.schema.admin_audit_schema import AuditPage, DecisionFilters
+from api.schema.document_schema import MANILA
+from api.views.admin.admin_dashboard import AdminUser
 from api.models.enums.docs import ProposalStatus
 from celery import chain
 from rag.classification.labels import DOC_TYPES
@@ -208,7 +215,8 @@ def _to_response(
         created_at=proposal.created_at,
         reviewed_by_id=proposal.reviewed_by_id,
         reviewed_at=proposal.reviewed_at,
-        review_note=proposal.review_note if proposal.reviewed_by_id == viewer.id else None,
+        reviewed_by=proposal.reviewed_by if is_records_admin(viewer) or proposal.reviewed_by_id == viewer.id else None,
+        review_note=proposal.review_note if is_records_admin(viewer) or proposal.reviewed_by_id == viewer.id else None,
     )
 
 
@@ -248,6 +256,48 @@ async def archive_review_queue(
     rows = (await db.execute(query)).scalars().all()
     titles = await _authorized_titles(db, current_user, list(rows))
     return [_to_response(row, current_user, titles) for row in rows]
+
+
+@router.get("/decisions", response_model=AuditPage[ArchiveProposalResponse])
+async def archive_review_decisions(
+    current_user: AdminUser,
+    filters: Annotated[DecisionFilters, Query()],
+    db: AsyncSession = Depends(get_db),
+) -> AuditPage[ArchiveProposalResponse]:
+    reviewed = ArchiveProposalRow.reviewed_at
+    query = (
+        select(ArchiveProposalRow)
+        .join(DocumentVersion, ArchiveProposalRow.document_version_id == DocumentVersion.id)
+        .join(DocumentModel, DocumentVersion.document_id == DocumentModel.id)
+        .where(
+            readable_documents_filter(current_user),
+            *_visible_document(current_user),
+            reviewed.is_not(None),
+        )
+    )
+    if filters.status is not None:
+        query = query.where(ArchiveProposalRow.status == filters.status.value)
+    if filters.clearance_level is not None:
+        query = query.where(DocumentModel.clearance_level == filters.clearance_level)
+    if filters.office is not None:
+        query = query.where(ArchiveProposalRow.reviewed_by.has(Users.office == filters.office))
+    if filters.from_date is not None:
+        query = query.where(reviewed >= filters.from_date.astimezone(MANILA).replace(tzinfo=None))
+    if filters.to_date is not None:
+        query = query.where(reviewed < filters.to_date.astimezone(MANILA).replace(tzinfo=None))
+
+    total = await db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = list(await db.scalars(
+        query.options(selectinload(ArchiveProposalRow.document_version).selectinload(DocumentVersion.document))
+        .order_by(reviewed.desc(), ArchiveProposalRow.id.desc())
+        .offset(filters.offset)
+        .limit(filters.page_size)
+    ))
+    titles = await _authorized_titles(db, current_user, rows)
+    return AuditPage[ArchiveProposalResponse](
+        items=[_to_response(row, current_user, titles) for row in rows],
+        total=total or 0, page=filters.page, page_size=filters.page_size,
+    )
 
 
 @router.get("/document-types", response_model=list[str])
@@ -317,12 +367,17 @@ async def archive_review(
 
 @router.post("/{proposal_id}/reject")
 async def reject_proposal(
+    request: Request,
     proposal_id: int,
     payload: RejectProposalSchema,                       
     db: AsyncSession = Depends(get_db),
     current_user: Users = Depends(get_current_active_user),
 ):
-    proposal = await _get_proposal(db, proposal_id, current_user, for_update=True)   # 404 + lock
+    try:
+        proposal = await _get_proposal(db, proposal_id, current_user, for_update=True)
+    except HTTPException:
+        await record_denial(db, request, current_user, "archive_reject")
+        raise
 
     if proposal.status != ProposalStatus.PENDING.value:
         raise HTTPException(
@@ -330,26 +385,35 @@ async def reject_proposal(
             detail=f"Proposal is already {proposal.status}",
         )
 
-    now = datetime.now()
+    now = datetime.now(MANILA).replace(tzinfo=None)
     proposal.status = ProposalStatus.REJECTED.value
     proposal.reviewed_by_id = current_user.id
     proposal.reviewed_at = now
     proposal.review_note = payload.review_note
     proposal.updated_at = now
 
+    add_document_event(
+        db, request, current_user, "archive_reject", document=proposal.document_version.document,
+        version_id=proposal.document_version_id, details={"proposal_id": proposal.id},
+    )
+    response = {"proposal_id": proposal.id, "status": proposal.status}
     await db.commit()
-
-    return {"proposal_id": proposal.id, "status": proposal.status}
+    return response
 
 
 @router.post("/{proposal_id}/accept")
 async def accept_proposal(
+    request: Request,
     proposal_id: int,
     payload: AcceptProposalSchema,
     db:AsyncSession=Depends(get_db),
     current_user:Users=Depends(get_current_active_user),
 ):
-    proposal = await _get_proposal(db, proposal_id, current_user, for_update=True)  #404 + lock
+    try:
+        proposal = await _get_proposal(db, proposal_id, current_user, for_update=True)
+    except HTTPException:
+        await record_denial(db, request, current_user, "archive_accept")
+        raise
 
     if proposal.status != ProposalStatus.PENDING.value:
         raise HTTPException(
@@ -395,7 +459,7 @@ async def accept_proposal(
         )
 
     # apply to the DOCUMENT instance (doc_type is set by confirm_classification below)
-    now = datetime.now()
+    now = datetime.now(MANILA).replace(tzinfo=None)
     document.title = final["title"][:255]
     document.department_order = (final["department_order"] or "")[:255]
     document.physical_shelf_location = (final["physical_shelf_location"] or "")[:255]
@@ -413,21 +477,23 @@ async def accept_proposal(
     proposal.review_note = payload.review_note
     proposal.updated_at = now
 
+    add_document_event(
+        db, request, current_user, "archive_edit" if edited else "archive_accept",
+        document=document, version_id=version.id, details={"proposal_id": proposal.id},
+    )
+    proposal_result = {"proposal_id": proposal.id, "status": proposal.status, "final_values": final}
+    version_id = version.id
+    user_id = current_user.id
     await db.commit()   # saves document + proposal together, releases the lock
 
     # side effects AFTER commit: they use their own session / Celery, so they must see committed data
-    await confirm_classification(version.id, final["document_type"], current_user.id)   # human-verified type
+    await confirm_classification(version_id, final["document_type"], user_id)   # human-verified type
 
     reindex = final["document_type"] != old_type or final["title"] != old_title
     if reindex:
-        reindex_from_checkpoint(version.id)   # title/type live in chunk metadata -> re-chunk + re-embed
+        reindex_from_checkpoint(version_id)   # title/type live in chunk metadata -> re-chunk + re-embed
 
-    return {
-        "proposal_id": proposal.id,
-        "status": proposal.status,
-        "final_values": final,
-        "reindex_queued": reindex,
-    }
+    return {**proposal_result, "reindex_queued": reindex}
 
 
 

@@ -16,8 +16,8 @@ from api.models.document import (
 )
 from api.models.enums.docs import (
     ClassificationStatus,
+    PROCESSING_STAGES,
     ProposalStatus,
-    normalize_upload_status,
 )
 from api.models.users import Users
 from api.schema.admin_dashboard_schema import (
@@ -39,7 +39,7 @@ from core.dependencies import get_db
 from core.security import get_current_active_user, get_user_permissions
 from tools.access.permissions import (
     archive_review_document_filters,
-    readable_documents_filter,
+    is_records_admin, readable_documents_filter,
 )
 
 
@@ -47,7 +47,6 @@ router = APIRouter(prefix="/admin/dashboard", tags=["Admin Dashboard"])
 app = router
 
 MANILA = ZoneInfo("Asia/Manila")
-ADMIN_ROLE_IDS = frozenset({1, 3})
 MIN_INSIGHT_REPLIES = 5
 MIN_INSIGHT_CHANGE = 25.0
 
@@ -56,7 +55,7 @@ ActiveUser = Annotated[Users, Depends(get_current_active_user)]
 
 
 def _require_admin(current_user: ActiveUser) -> Users:
-    if not current_user.is_superuser and current_user.system_role_id not in ADMIN_ROLE_IDS:
+    if not is_records_admin(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You are not authorized to access this!",
@@ -290,12 +289,7 @@ async def review_summary(db: DbSession, user: AdminUser) -> ReviewSummary:
     return ReviewSummary.model_validate(row)
 
 
-@router.get("/recent-ingestions")
-async def recent_ingestions(
-    db: DbSession,
-    user: AdminUser,
-    limit: Annotated[int, Query(ge=1, le=100)] = 10,
-) -> list[RecentIngestion]:
+def ingestion_query(user: Users) -> Select:
     # Version 1 was created alongside the document. Later legacy uploads have
     # no reliable timestamp and sort after dated uploads.
     initial_upload = func.timezone(MANILA.key, DocumentModel.created_at, type_=DateTime(timezone=True))
@@ -303,7 +297,15 @@ async def recent_ingestions(
         DocumentVersion.uploaded_at,
         case((DocumentVersion.version_number == 1, initial_upload)),
     )
-    rows = await db.execute(
+    raw_status = DocumentVersion.status
+    processing_status = case(
+        (raw_status == "uploaded", "queued"),
+        (raw_status.in_(sorted(PROCESSING_STAGES)), "processing"),
+        (raw_status == "indexed", "indexed"),
+        (or_(raw_status == "failed", raw_status.startswith("failed:")), "failed"),
+        else_="unknown",
+    )
+    return (
         select(
             DocumentModel.id.label("document_id"),
             DocumentVersion.id.label("version_id"),
@@ -312,7 +314,7 @@ async def recent_ingestions(
             DocumentCategory.name.label("category"),
             DocumentVersion.doc_type.label("document_type"),
             DocumentModel.clearance_level,
-            DocumentVersion.status.label("raw_status"),
+            processing_status.label("processing_status"),
             _latest_proposal_status().label("archive_review_status"),
             func.nullif(func.trim(Users.office), "").label("uploader_office"),
             upload_time.label("uploaded_at"),
@@ -326,15 +328,20 @@ async def recent_ingestions(
         .join(DocumentCategory, DocumentCategory.id == DocumentModel.document_category_id)
         .join(Users, Users.id == DocumentVersion.uploaded_by_id)
         .where(readable_documents_filter(user))
-        .order_by(upload_time.desc().nulls_last(), DocumentVersion.id.desc())
-        .limit(limit)
     )
-    return [
-        RecentIngestion.model_validate(
-            {**row, "processing_status": normalize_upload_status(row.raw_status)}
-        )
-        for row in rows.mappings()
-    ]
+
+
+@router.get("/recent-ingestions")
+async def recent_ingestions(
+    db: DbSession,
+    user: AdminUser,
+    limit: Annotated[int, Query(ge=1, le=100)] = 10,
+) -> list[RecentIngestion]:
+    rows = ingestion_query(user).subquery()
+    result = await db.execute(
+        select(rows).order_by(rows.c.uploaded_at.desc().nulls_last(), rows.c.version_id.desc()).limit(limit)
+    )
+    return [RecentIngestion.model_validate(row) for row in result.mappings()]
 
 
 @router.get("/classification-quality")

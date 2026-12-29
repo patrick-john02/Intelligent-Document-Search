@@ -1,12 +1,36 @@
-from pydantic import BaseModel, ConfigDict
-from typing import Optional
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from typing import Annotated, Optional
 from datetime import datetime, date
+from zoneinfo import ZoneInfo
 
 #import 
 from api.models.enums.docs import ClearanceLevel
 
 
+MANILA = ZoneInfo("Asia/Manila")
+
+
+def manila_wall_time(value: datetime) -> datetime:
+    return value.replace(tzinfo=MANILA) if value.tzinfo is None else value
+
+
+ManilaDateTime = Annotated[datetime, AfterValidator(manila_wall_time)]
+PhysicalBarcode = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+class RecordsActor(BaseModel):
+    id: int
+    username: str
+    first_name: str
+    last_name: str
+    office: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class CreatedBySchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     username: str
     first_name: str
     middle_name: str
@@ -35,18 +59,26 @@ class DocumentVersionSchema(BaseModel):
     
 
 class DocumentStatusSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     name: str
     
 
 class DocumentCategorySchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     name: str
     
     
 class DocumentTagSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     name: str
-    color_code: str
+    color_code: str | None
 
 class DocTagAssignmentSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     confidence_score: float
     document_tag: DocumentTagSchema
     
@@ -69,8 +101,12 @@ class DocumentSchema(BaseModel):
     created_by: Optional[CreatedBySchema] = None
     clearance_level: ClearanceLevel
 
-    created_at: datetime
-    updated_at: Optional[datetime] = None    
+    created_at: ManilaDateTime
+    updated_at: ManilaDateTime | None = None
+    deleted_at: datetime | None = None
+    deleted_by_id: int | None = None
+    deleted_by: RecordsActor | None = None
+    physical_barcode: PhysicalBarcode | None = None
     
     model_config=ConfigDict(from_attributes=True)
 
@@ -87,7 +123,8 @@ class DocumentUploadResponseSchema(BaseModel):
 class DocumentUpdateSchema(BaseModel):
     title: Optional[str] = None
     department_order: Optional[str] = None
-    physical_shelf_location: Optional[str] = None
+    physical_shelf_location: Optional[str] = Field(default=None, max_length=255)
+    physical_barcode: PhysicalBarcode | None = None
     document_status_id: Optional[int] = None
     document_category_id: Optional[int]=None
     clearance_level: Optional[ClearanceLevel] = None

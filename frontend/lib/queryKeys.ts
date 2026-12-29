@@ -58,6 +58,8 @@ export const STALE_TIMES = {
   adminOfficeActivity: 60 * SECOND,
   /** GET /api/admin/dashboard/insights — surging cited document categories. */
   adminInsights: 60 * SECOND,
+  /** GET /api/admin/settings/runtime — active server runtime pipeline configuration. */
+  adminRuntimeSettings: 60 * SECOND,
   /** POST /api/search/documents — ranked page of results + facets. */
   searchResults: 30 * SECOND,
   /** POST /api/search/facets — zero-state category/clearance counts. */
@@ -98,6 +100,10 @@ export const queryKeys = {
     officeActivity: () => ["admin-dashboard", "office-activity"] as const,
     insights: (limit: number) => ["admin-dashboard", "insights", { limit }] as const,
   },
+  adminSettings: {
+    all: ["admin-settings"] as const,
+    runtime: () => ["admin-settings", "runtime"] as const,
+  },
   documents: {
     all: ["documents"] as const,
     list: () => ["documents", "list"] as const,
@@ -108,6 +114,7 @@ export const queryKeys = {
     all: ["archive-review"] as const,
     queue: (status: string, limit: number) =>
       ["archive-review", "queue", { status, limit }] as const,
+    documentTypes: () => ["archive-review", "document-types"] as const,
   },
   userManagement: {
     all: ["user-management"] as const,

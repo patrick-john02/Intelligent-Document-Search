@@ -2,7 +2,7 @@ import logging
 import re
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, Request
 from pydantic import ValidationError
 from sqlalchemy import (
     ColumnElement, String, and_, case, cast, delete, exists, false, func, literal,
@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import CTE, CompoundSelect, FromClause
 
+from api.document_audit import add_document_event, record_denial
 from api.models.document import (
     DocumentCategory,
     DocumentChunks,
@@ -414,7 +415,7 @@ async def _extractions(
 
 @router.post("/documents", response_model=SearchResponse)
 async def search_documents(
-    request: SearchRequest, db: Database, user: ActiveUser
+    request: SearchRequest, db: Database, user: ActiveUser, http_request: Request
 ) -> SearchResponse:
     # The page can rank fewer rows because it applies every facet filter.
     eligible = _eligible_documents(user, request.filters, filter_facets=True)
@@ -462,6 +463,8 @@ async def search_documents(
             })
         )
 
+    add_document_event(db, http_request, user, "search", query_text=request.query or None)
+    await db.commit()
     return SearchResponse(
         results=results,
         total=facets.total,
@@ -480,7 +483,7 @@ async def search_facets(
 
 @router.post("/documents/{document_id}/matches", response_model=MatchesResponse)
 async def document_matches(
-    document_id: ResourceId, request: MatchesRequest, db: Database, user: ActiveUser
+    document_id: ResourceId, request: MatchesRequest, db: Database, user: ActiveUser, http_request: Request
 ) -> MatchesResponse:
     eligible = _eligible_documents(user, SearchFilters())
     source = await db.scalar(
@@ -490,6 +493,7 @@ async def document_matches(
         )
     )
     if source is None:
+        await record_denial(db, http_request, user, "search_matches")
         raise HTTPException(status_code=404, detail="Document version not found")
 
     by_version = await _passages(

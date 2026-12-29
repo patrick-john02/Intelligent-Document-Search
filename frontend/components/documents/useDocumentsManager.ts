@@ -201,6 +201,12 @@ export function useDocumentsManager() {
       const params = new URLSearchParams(window.location.search);
       setSelectedCategory(params.get("category") || "All");
       setSelectedCabinet(params.get("cabinet") || "All");
+      const vaultParam = params.get("vault");
+      if (vaultParam === "1" || vaultParam === "true") {
+        setIsDeletedMode(true);
+      } else if (vaultParam === "0" || vaultParam === "false") {
+        setIsDeletedMode(false);
+      }
     };
 
     readFromUrl();

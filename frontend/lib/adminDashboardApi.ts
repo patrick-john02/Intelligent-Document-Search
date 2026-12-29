@@ -123,6 +123,39 @@ export interface AdminInsights {
   insights: CategoryInsight[];
 }
 
+// Matches api/schema/office_settings_schema.py (GET /api/admin/settings/runtime)
+export type RuntimeModelProvider = "ollama" | "cloudflare";
+export type RuntimeToolSource = "local" | "mcp";
+
+export interface SessionRuntime {
+  access_token_expires_minutes: number;
+  idle_timeout_minutes: number;
+}
+
+export interface AiPipelineRuntime {
+  chat_model: string;
+  supervisor_model: string;
+  vision_model: string;
+  embedding_provider: RuntimeModelProvider;
+  embedding_model: string;
+  reranker_enabled: boolean;
+  reranker_provider: RuntimeModelProvider;
+  reranker_model: string;
+  tools_source: RuntimeToolSource;
+  researcher_tools_source: RuntimeToolSource;
+  doc_analysis_tools_source: RuntimeToolSource;
+  duplicates_source: RuntimeToolSource;
+}
+
+export interface RuntimeSettingsResponse {
+  max_upload_bytes: number;
+  allowed_upload_extensions: string[];
+  reporting_timezone: string;
+  session: SessionRuntime;
+  clearance_levels: ClearanceLevel[];
+  ai_pipeline: AiPipelineRuntime;
+}
+
 // ---------- Helpers ----------
 
 function clampInt(value: number, min: number, max: number): number {
@@ -162,3 +195,6 @@ export const getAdminInsights = (limit = 5, signal?: AbortSignal) => {
   const params = new URLSearchParams({ limit: String(clampInt(limit, 1, 20)) });
   return api.get<AdminInsights>(`/admin/dashboard/insights?${params}`, { signal });
 };
+
+export const getAdminRuntimeSettings = (signal?: AbortSignal) =>
+  api.get<RuntimeSettingsResponse>("/admin/settings/runtime", { signal });

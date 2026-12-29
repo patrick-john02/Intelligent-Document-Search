@@ -20,8 +20,7 @@ import TextField from "@mui/material/TextField";
 import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Typography from "@mui/material/Typography";
-import useMediaQuery from "@mui/material/useMediaQuery";
-import { alpha, useTheme } from "@mui/material/styles";
+import { alpha } from "@mui/material/styles";
 
 import ClearRoundedIcon from "@mui/icons-material/ClearRounded";
 import FactCheckOutlinedIcon from "@mui/icons-material/FactCheckOutlined";
@@ -30,17 +29,18 @@ import SearchRoundedIcon from "@mui/icons-material/SearchRounded";
 import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
 
 import type { ArchiveProposal } from "@/lib/archiveReviewApi";
+import { PROPOSAL_STATUS_LABELS, formatAuditDateTime } from "./auditUtils";
 import {
+  AUDIT_PROPOSALS_LIMIT,
   type AuditReviewStatusFilter,
   type AuditSectionState,
-  PROPOSAL_STATUS_LABELS,
-  formatAuditDateTime,
 } from "./useAdminAudit";
 import { ReviewStatusChip } from "./IngestionLedgerSection";
 
 interface ReviewDecisionsSectionProps {
   section: AuditSectionState<ArchiveProposal[]>;
   totalCount: number;
+  isCapped?: boolean;
   selectedProposalId: number | null;
   statusFilter: AuditReviewStatusFilter;
   onStatusChange: (value: AuditReviewStatusFilter) => void;
@@ -61,6 +61,7 @@ const STATUS_OPTIONS: { value: AuditReviewStatusFilter; label: string }[] = [
 export default function ReviewDecisionsSection({
   section,
   totalCount,
+  isCapped = false,
   selectedProposalId,
   statusFilter,
   onStatusChange,
@@ -69,9 +70,6 @@ export default function ReviewDecisionsSection({
   onRetry,
   onInspect,
 }: ReviewDecisionsSectionProps) {
-  const theme = useTheme();
-  const isMobile = useMediaQuery(theme.breakpoints.down("md"));
-
   return (
     <Stack spacing={2}>
       {/* Controls */}
@@ -208,201 +206,211 @@ export default function ReviewDecisionsSection({
       ) : (
         <>
           <Typography variant="caption" sx={{ color: "text.secondary" }}>
-            Showing {section.data.length} of {totalCount}{" "}
+            Showing {section.data.length} of{" "}
+            {isCapped ? `latest ${AUDIT_PROPOSALS_LIMIT}` : totalCount}{" "}
             {PROPOSAL_STATUS_LABELS[statusFilter].toLowerCase()} proposal
             {totalCount === 1 ? "" : "s"}
+            {isCapped ? ` (capped to newest ${AUDIT_PROPOSALS_LIMIT})` : ""}
           </Typography>
 
-          {isMobile ? (
-            <Stack spacing={1.5} role="list" aria-label="Archive review decisions">
-              {section.data.map((proposal) => {
-                const isSelected = selectedProposalId === proposal.id;
-                return (
-                  <Paper
-                    key={proposal.id}
-                    role="listitem"
-                    variant="outlined"
-                    sx={{
-                      p: 2,
-                      borderRadius: 2,
-                      bgcolor: isSelected ? "action.selected" : "background.paper",
-                      borderColor: isSelected ? "primary.main" : "divider",
-                    }}
-                  >
-                    <Stack spacing={1}>
-                      <Box sx={{ minWidth: 0 }}>
-                        <Typography variant="subtitle2" sx={{ fontWeight: 700, wordBreak: "break-word" }}>
-                          {proposal.current.title || proposal.file_name}
-                        </Typography>
-                        <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
-                          Proposal #{proposal.id} · {proposal.file_name}
-                        </Typography>
-                      </Box>
-
-                      <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap" }}>
-                        <ReviewStatusChip status={proposal.status} />
-                      </Stack>
-
-                      <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                        {proposal.reviewed_by_id !== null
-                          ? `Reviewer ID #${proposal.reviewed_by_id}`
-                          : "Unreviewed"}{" "}
-                        · {formatAuditDateTime(proposal.reviewed_at ?? proposal.created_at)}
+          <Stack
+            spacing={1.5}
+            role="list"
+            aria-label="Archive review decisions"
+            sx={{ display: { xs: "flex", md: "none" } }}
+          >
+            {section.data.map((proposal) => {
+              const isSelected = selectedProposalId === proposal.id;
+              return (
+                <Paper
+                  key={proposal.id}
+                  role="listitem"
+                  variant="outlined"
+                  sx={{
+                    p: 2,
+                    borderRadius: 2,
+                    bgcolor: isSelected ? "action.selected" : "background.paper",
+                    borderColor: isSelected ? "primary.main" : "divider",
+                  }}
+                >
+                  <Stack spacing={1}>
+                    <Box sx={{ minWidth: 0 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, wordBreak: "break-word" }}>
+                        {proposal.current.title || proposal.file_name}
                       </Typography>
+                      <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+                        Proposal #{proposal.id} · {proposal.file_name}
+                      </Typography>
+                    </Box>
 
-                      {proposal.review_note && (
-                        <Typography
-                          variant="caption"
-                          sx={{
-                            color: "text.secondary",
-                            bgcolor: "background.default",
-                            p: 1,
-                            borderRadius: 1,
-                            border: "1px solid",
-                            borderColor: "divider",
-                          }}
-                        >
-                          Note: {proposal.review_note}
-                        </Typography>
-                      )}
-
-                      <Stack direction="row" spacing={1} sx={{ justifyContent: "flex-end", pt: 0.5 }}>
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          onClick={() => onInspect(proposal)}
-                          startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 15 }} />}
-                        >
-                          Inspect
-                        </Button>
-                        <Button
-                          size="small"
-                          variant="text"
-                          component={Link}
-                          href={`/archive-review?proposal=${proposal.id}`}
-                          endIcon={<OpenInNewRoundedIcon sx={{ fontSize: 14 }} />}
-                        >
-                          Review Queue
-                        </Button>
-                      </Stack>
+                    <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap" }}>
+                      <ReviewStatusChip status={proposal.status} />
                     </Stack>
-                  </Paper>
-                );
-              })}
-            </Stack>
-          ) : (
-            <TableContainer
-              component={Paper}
-              variant="outlined"
-              sx={{ borderRadius: 2, borderColor: "divider", bgcolor: "background.paper" }}
-            >
-              <Table size="small" aria-label="Archive review decisions ledger">
-                <TableHead>
-                  <TableRow sx={{ bgcolor: "action.hover" }}>
-                    <TableCell scope="col">Proposal</TableCell>
-                    <TableCell scope="col">Document &amp; File</TableCell>
-                    <TableCell scope="col">Outcome</TableCell>
-                    <TableCell scope="col">Reviewer</TableCell>
-                    <TableCell scope="col">Timestamp</TableCell>
-                    <TableCell scope="col" align="right">
-                      Actions
-                    </TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {section.data.map((proposal) => {
-                    const isSelected = selectedProposalId === proposal.id;
-                    return (
-                      <TableRow
-                        key={proposal.id}
-                        hover
-                        selected={isSelected}
-                        tabIndex={0}
-                        onClick={() => onInspect(proposal)}
-                        onKeyDown={(e) => {
-                          if (e.target !== e.currentTarget) return;
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            onInspect(proposal);
-                          }
-                        }}
+
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                      {proposal.reviewed_by_id !== null
+                        ? `Reviewer ID #${proposal.reviewed_by_id}`
+                        : "Unreviewed"}{" "}
+                      · {formatAuditDateTime(proposal.reviewed_at ?? proposal.created_at)}
+                    </Typography>
+
+                    {proposal.review_note && (
+                      <Typography
+                        variant="caption"
                         sx={{
-                          cursor: "pointer",
-                          "&:focus-visible": {
-                            outline: "2px solid",
-                            outlineColor: "primary.main",
-                            outlineOffset: -2,
-                          },
+                          color: "text.secondary",
+                          bgcolor: "background.default",
+                          p: 1,
+                          borderRadius: 1,
+                          border: "1px solid",
+                          borderColor: "divider",
                         }}
                       >
-                        <TableCell>
-                          <Typography variant="body2" sx={{ fontFamily: "monospace", fontWeight: 700, fontSize: "0.78rem" }}>
-                            #{proposal.id}
-                          </Typography>
-                        </TableCell>
+                        Note: {proposal.review_note}
+                      </Typography>
+                    )}
 
-                        <TableCell sx={{ maxWidth: 320 }}>
-                          <Typography variant="body2" noWrap sx={{ fontWeight: 700, fontSize: "0.83rem" }}>
-                            {proposal.current.title || proposal.file_name}
-                          </Typography>
-                          <Typography variant="caption" noWrap sx={{ color: "text.secondary", display: "block" }}>
-                            {proposal.file_name}
-                            {proposal.review_note ? ` · Note: ${proposal.review_note}` : ""}
-                          </Typography>
-                        </TableCell>
+                    <Stack direction="row" spacing={1} sx={{ justifyContent: "flex-end", pt: 0.5 }}>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        onClick={() => onInspect(proposal)}
+                        startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 15 }} />}
+                      >
+                        Inspect
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="text"
+                        component={Link}
+                        href={`/archive-review?proposal=${proposal.id}`}
+                        endIcon={<OpenInNewRoundedIcon sx={{ fontSize: 14 }} />}
+                      >
+                        Review Queue
+                      </Button>
+                    </Stack>
+                  </Stack>
+                </Paper>
+              );
+            })}
+          </Stack>
 
-                        <TableCell>
-                          <ReviewStatusChip status={proposal.status} />
-                        </TableCell>
+          <TableContainer
+            component={Paper}
+            variant="outlined"
+            sx={{
+              display: { xs: "none", md: "block" },
+              borderRadius: 2,
+              borderColor: "divider",
+              bgcolor: "background.paper",
+            }}
+          >
+            <Table size="small" aria-label="Archive review decisions ledger">
+              <TableHead>
+                <TableRow sx={{ bgcolor: "action.hover" }}>
+                  <TableCell scope="col">Proposal</TableCell>
+                  <TableCell scope="col">Document &amp; File</TableCell>
+                  <TableCell scope="col">Outcome</TableCell>
+                  <TableCell scope="col">Reviewer</TableCell>
+                  <TableCell scope="col">Timestamp</TableCell>
+                  <TableCell scope="col" align="right">
+                    Actions
+                  </TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {section.data.map((proposal) => {
+                  const isSelected = selectedProposalId === proposal.id;
+                  return (
+                    <TableRow
+                      key={proposal.id}
+                      hover
+                      selected={isSelected}
+                      tabIndex={0}
+                      onClick={() => onInspect(proposal)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onInspect(proposal);
+                        }
+                      }}
+                      sx={{
+                        cursor: "pointer",
+                        "&:focus-visible": {
+                          outline: "2px solid",
+                          outlineColor: "primary.main",
+                          outlineOffset: -2,
+                        },
+                      }}
+                    >
+                      <TableCell>
+                        <Typography variant="body2" sx={{ fontFamily: "monospace", fontWeight: 700, fontSize: "0.78rem" }}>
+                          #{proposal.id}
+                        </Typography>
+                      </TableCell>
 
-                        <TableCell>
-                          <Typography variant="body2" sx={{ fontSize: "0.8rem" }}>
-                            {proposal.reviewed_by_id !== null
-                              ? `User #${proposal.reviewed_by_id}`
-                              : "Awaiting review"}
-                          </Typography>
-                        </TableCell>
+                      <TableCell sx={{ maxWidth: 320 }}>
+                        <Typography variant="body2" noWrap sx={{ fontWeight: 700, fontSize: "0.83rem" }}>
+                          {proposal.current.title || proposal.file_name}
+                        </Typography>
+                        <Typography variant="caption" noWrap sx={{ color: "text.secondary", display: "block" }}>
+                          {proposal.file_name}
+                          {proposal.review_note ? ` · Note: ${proposal.review_note}` : ""}
+                        </Typography>
+                      </TableCell>
 
-                        <TableCell>
-                          <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                            {formatAuditDateTime(proposal.reviewed_at ?? proposal.created_at)}
-                          </Typography>
-                        </TableCell>
+                      <TableCell>
+                        <ReviewStatusChip status={proposal.status} />
+                      </TableCell>
 
-                        <TableCell align="right">
-                          <Stack direction="row" spacing={0.5} sx={{ justifyContent: "flex-end" }}>
-                            <Button
-                              size="small"
-                              variant="text"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onInspect(proposal);
-                              }}
-                              startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 15 }} />}
-                              sx={{ fontSize: "0.75rem" }}
-                            >
-                              Inspect
-                            </Button>
-                            <Button
-                              size="small"
-                              variant="text"
-                              component={Link}
-                              href={`/archive-review?proposal=${proposal.id}`}
-                              onClick={(e) => e.stopPropagation()}
-                              endIcon={<OpenInNewRoundedIcon sx={{ fontSize: 14 }} />}
-                              sx={{ fontSize: "0.75rem" }}
-                            >
-                              Open
-                            </Button>
-                          </Stack>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </TableContainer>
-          )}
+                      <TableCell>
+                        <Typography variant="body2" sx={{ fontSize: "0.8rem" }}>
+                          {proposal.reviewed_by_id !== null
+                            ? `User #${proposal.reviewed_by_id}`
+                            : "Awaiting review"}
+                        </Typography>
+                      </TableCell>
+
+                      <TableCell>
+                        <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                          {formatAuditDateTime(proposal.reviewed_at ?? proposal.created_at)}
+                        </Typography>
+                      </TableCell>
+
+                      <TableCell align="right">
+                        <Stack direction="row" spacing={0.5} sx={{ justifyContent: "flex-end" }}>
+                          <Button
+                            size="small"
+                            variant="text"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onInspect(proposal);
+                            }}
+                            startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 15 }} />}
+                            sx={{ fontSize: "0.75rem" }}
+                          >
+                            Inspect
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="text"
+                            component={Link}
+                            href={`/archive-review?proposal=${proposal.id}`}
+                            onClick={(e) => e.stopPropagation()}
+                            endIcon={<OpenInNewRoundedIcon sx={{ fontSize: 14 }} />}
+                            sx={{ fontSize: "0.75rem" }}
+                          >
+                            Open
+                          </Button>
+                        </Stack>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </TableContainer>
         </>
       )}
     </Stack>

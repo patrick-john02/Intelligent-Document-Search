@@ -43,7 +43,6 @@ export const MAIN_NAV_ITEMS: NavItem[] = [
   { text: 'User Management', icon: <PeopleAltOutlinedIcon fontSize="small" />, path: '/admin/users', roles: ['admin', 'developer'] },
   { text: 'Audit & Compliance', icon: <SecurityOutlinedIcon fontSize="small" />, path: '/admin/audit', roles: ['admin', 'developer'] },
   { text: 'Usage Analytics', icon: <InsightsOutlinedIcon fontSize="small" />, path: '/admin/analytics', roles: ['admin', 'developer'] },
-  { text: 'Office Settings', icon: <SettingsOutlinedIcon fontSize="small" />, path: '/settings', roles: ['admin', 'developer'] },
 
   // Developer & System Engineering
   { text: 'OCR & Task Pipeline', icon: <MemoryOutlinedIcon fontSize="small" />, path: '/developer/tasks', roles: ['developer'] },
