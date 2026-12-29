@@ -101,6 +101,10 @@ class MinHashEngine:
         return float(intersection / union) if union > 0 else 0.0
 
 
+def _ratio(a: Sequence[str], b: Sequence[str]) -> float:
+    return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+
+
 class TokenDistanceComparator:
     @staticmethod
     def token_sort_ratio(text_a: str, text_b: str) -> float:
@@ -110,9 +114,9 @@ class TokenDistanceComparator:
             return 1.0
         if not tokens_a or not tokens_b:
             return 0.0
-        sorted_a = " ".join(tokens_a)
-        sorted_b = " ".join(tokens_b)
-        return difflib.SequenceMatcher(None, sorted_a, sorted_b).ratio()
+        # Compare words, with autojunk off. On joined strings over 200 characters, difflib
+        # discards common letters, so near-identical texts could score close to 0.
+        return _ratio(tokens_a, tokens_b)
 
     @staticmethod
     def token_set_ratio(text_a: str, text_b: str) -> float:
@@ -127,15 +131,9 @@ class TokenDistanceComparator:
         diff_a = sorted(set_a.difference(set_b))
         diff_b = sorted(set_b.difference(set_a))
 
-        str_inter = " ".join(intersection)
-        str_inter_diff_a = f"{str_inter} {' '.join(diff_a)}".strip()
-        str_inter_diff_b = f"{str_inter} {' '.join(diff_b)}".strip()
-
-        ratio1 = difflib.SequenceMatcher(None, str_inter, str_inter_diff_a).ratio()
-        ratio2 = difflib.SequenceMatcher(None, str_inter, str_inter_diff_b).ratio()
-        ratio3 = difflib.SequenceMatcher(None, str_inter_diff_a, str_inter_diff_b).ratio()
-
-        return float(max(ratio1, ratio2, ratio3))
+        inter_a = intersection + diff_a
+        inter_b = intersection + diff_b
+        return max(_ratio(intersection, inter_a), _ratio(intersection, inter_b), _ratio(inter_a, inter_b))
 
     @staticmethod
     def token_levenshtein_distance(tokens_a: Sequence[str], tokens_b: Sequence[str]) -> int:
@@ -174,7 +172,7 @@ class TokenDistanceComparator:
         lines_a = [line.strip() for line in text_a.splitlines() if line.strip()]
         lines_b = [line.strip() for line in text_b.splitlines() if line.strip()]
 
-        matcher = difflib.SequenceMatcher(None, lines_a, lines_b)
+        matcher = difflib.SequenceMatcher(None, lines_a, lines_b, autojunk=False)
         common_blocks: list[str] = []
         unique_to_a: list[str] = []
         unique_to_b: list[str] = []

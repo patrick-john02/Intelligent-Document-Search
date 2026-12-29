@@ -95,8 +95,3 @@ def downgrade() -> None:
     op.execute("""
         DROP VIEW mcp_contract.v1_duplicate_inputs
     """)
-
-
-def downgrade() -> None:
-    """Downgrade schema."""
-    pass
