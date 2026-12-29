@@ -15,7 +15,7 @@ VIEWS = {
         document_id:int4 document_version_id:int4 title:varchar file_name:varchar
         department_order:varchar series_years:date version_number:int4 doc_type:varchar
         classification_status:varchar clearance_level:text is_current:bool is_deleted:bool
-        status:varchar needs_text_review:bool text_verified:bool""",
+        status:varchar needs_text_review:bool text_verified:bool owner_id:int4""",
     "v1_chunks": """
         chunk_row_id:int4 document_id:int4 document_version_id:int4 chunk_id:text
         chunk_index:int4 content:text page_number:int4 token_count:int4 parent_chunk_id:varchar
@@ -31,6 +31,13 @@ VIEWS = {
         collection_id:uuid collection_name:text provider:text model_id:text model_revision:text
         embedding_dimension:int4 normalization:text query_prefix:text document_prefix:text
         distance_metric:text verified_at:timestamptz""",
+    "v1_duplicate_inputs": """
+        document_id:int4 document_version_id:int4 title:varchar file_name:varchar
+        clearance_level:text is_current:bool has_checksum:bool full_text:text owner_id:int4""",
+    "v1_exact_duplicate_pairs": """
+        source_version_id:int4 source_document_id:int4 source_clearance:text
+        candidate_version_id:int4 candidate_document_id:int4 file_name:varchar title:varchar
+        candidate_clearance:text source_owner_id:int4 candidate_owner_id:int4""",
 }
 
 
@@ -152,6 +159,26 @@ async def test_synthetic_contract_rows(reader):
             assert (await db.execute(identity)).one() == (await reader.execute(identity)).one()
             assert not await db.scalar(text("SELECT EXISTS (SELECT FROM public.documents)"))
             await _seed(db)
+            # The owner is whoever created the document, not whoever uploaded a version.
+            await db.execute(text("""
+                INSERT INTO users (id,username,password,first_name,middle_name,last_name,email,
+                    birth_date,position,employee_number,office,division,account_status,
+                    is_active,is_superuser,system_role_id,created_at)
+                SELECT 2,'owner',password,first_name,middle_name,last_name,'owner@example.test',
+                    birth_date,position,'owner',office,division,account_status,
+                    is_active,is_superuser,system_role_id,created_at FROM users WHERE id=1
+            """))
+            await db.execute(text("UPDATE documents SET created_by_id=2 WHERE id=1"))
+            await db.execute(text("""
+                INSERT INTO documents (id,title,department_order,series_years,physical_shelf_location,
+                    is_deleted,document_category_id,created_by_id,clearance_level,created_at)
+                VALUES (9,'Copy','REF',current_date,'A',false,1,1,'internal',now())
+            """))
+            await db.execute(text("""
+                INSERT INTO document_version (id,document_id,storage_path,file_name,file_extension,
+                    mime_type,file_size,checksum,version_number,status,is_current,uploaded_by_id)
+                VALUES (91,9,'test','copy.pdf','pdf','application/pdf',1,'12',1,'indexed',true,1)
+            """))
             await db.execute(text("""
                 INSERT INTO document_parent_chunks
                     (document_version_id,parent_id,section_title,content,token_count,metadata,created_at)
@@ -196,6 +223,17 @@ async def test_synthetic_contract_rows(reader):
                 WHERE document_version_id IN (11,12,61,71,81) ORDER BY 1
             """))
             assert versions.all() == [(11, False), (12, True)]
+            for view in ("v1_document_versions", "v1_duplicate_inputs"):
+                owners = await db.execute(text(f"""
+                    SELECT document_version_id, owner_id FROM mcp_contract.{view}
+                    WHERE document_version_id IN (12,91) ORDER BY 1
+                """))
+                assert owners.all() == [(12, 2), (91, 1)]
+            pairs = await db.execute(text("""
+                SELECT source_version_id, source_owner_id, candidate_version_id, candidate_owner_id
+                FROM mcp_contract.v1_exact_duplicate_pairs ORDER BY 1
+            """))
+            assert pairs.all() == [(12, 2, 91, 1), (91, 1, 12, 2)]
             for view in ("v1_chunks", "v1_parent_chunks"):
                 rows = await db.execute(text(f"""
                     SELECT document_version_id, metadata FROM mcp_contract.{view}

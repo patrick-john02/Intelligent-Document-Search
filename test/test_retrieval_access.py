@@ -2,7 +2,10 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -13,7 +16,7 @@ from rag import archive_store
 from test.test_document_views import make_user
 from test.test_search_api import postgres  # noqa: F401
 from tools import mcp_client
-from tools.access.permissions import current_access_principal, principal_for
+from tools.access.permissions import current_access_principal, current_allowed_clearance, principal_for
 from tools.documents import search
 
 
@@ -73,14 +76,47 @@ async def test_unset_principal_prevents_version_lookup(monkeypatch):
     assert await search.resolve_authorized_version_ids(["public"]) == []
 
 
-@pytest.mark.parametrize("grants,superuser", [((), False), ((), True), (("documents:read_public",), False)])
-def test_archive_client_requires_explicit_read_all(grants, superuser):
-    token = current_access_principal.set(principal_for(make_user(*grants, superuser=superuser)))
+@pytest.mark.parametrize("grants,superuser,signed", [
+    ((), False, []),
+    ((), True, []),
+    (("documents:read_public",), False, ["read_public"]),
+    (("documents.read_all",), False, ["read_all"]),
+    (("documents:read_all", "documents:read_public"), False, ["read_all", "read_public"]),
+])
+def test_archive_client_signs_the_callers_own_grants(monkeypatch, tmp_path, grants, superuser, signed):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    path = tmp_path / "private.pem"
+    path.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
+    ))
+    monkeypatch.setattr(mcp_client.app_settings, "MCP_PRIVATE_KEY_FILE", str(path))
+    monkeypatch.setattr(mcp_client.app_settings, "MCP_URL", "http://127.0.0.1:8001/mcp")
+    tokens = []
+    monkeypatch.setattr(mcp_client, "BearerAuth", tokens.append)
+    monkeypatch.setattr(mcp_client, "Client", lambda *args, **kwargs: None)
+
+    principal = principal_for(make_user(*grants, user_id=7, superuser=superuser))
+    contexts = [
+        (current_access_principal, current_access_principal.set(principal)),
+        (current_allowed_clearance, current_allowed_clearance.set(list(principal.levels))),
+        (mcp_client.current_mcp_subject, mcp_client.current_mcp_subject.set("7")),
+    ]
     try:
-        with pytest.raises(ValueError, match="explicit records read-all"):
+        mcp_client.archive_client()
+        # Another user's identity must never be signed with this principal's grants.
+        mcp_client.current_mcp_subject.set("8")
+        with pytest.raises(ValueError, match="Missing MCP identity"):
             mcp_client.archive_client()
     finally:
-        current_access_principal.reset(token)
+        for variable, token in reversed(contexts):
+            variable.reset(token)
+
+    claims, = [jwt.decode(t, key.public_key(), algorithms=["RS256"], audience="docintel-mcp") for t in tokens]
+    assert claims["sub"] == "7"
+    assert claims["scope"] == "documents:read:v2"
+    assert claims["document_grants"] == signed
+    assert claims["clearance_levels"] == list(principal.levels)
+    assert "target_doc_ids" not in claims
 
 
 @pytest.mark.anyio
@@ -158,7 +194,6 @@ async def test_chat_returned_artifacts_match_authorized_citations():
 @pytest.mark.anyio
 async def test_runner_uses_uploader_principal_and_restores_context(monkeypatch):
     from agents.archiving_agent import runner
-    from tools.access.permissions import current_allowed_clearance
 
     uploader = principal_for(make_user("document:read_public", user_id=2))
     inherited = principal_for(make_user("documents:read_all", superuser=True))

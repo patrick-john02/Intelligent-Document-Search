@@ -403,10 +403,10 @@ covers = ["D23", "P0.12"]
 min_cases = 1
 
 [[tests]]
-id = "test/test_retrieval_access.py::test_archive_client_requires_explicit_read_all"
+id = "test/test_retrieval_access.py::test_archive_client_signs_the_callers_own_grants"
 kind = "unit"
 covers = ["D24", "D25", "P0.12"]
-min_cases = 3
+min_cases = 5
 
 [[tests]]
 id = "test/test_retrieval_access.py::test_target_cache_separates_users_and_grants"

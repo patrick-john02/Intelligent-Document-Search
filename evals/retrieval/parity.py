@@ -17,7 +17,10 @@ import httpx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-MCP = Path(__file__).resolve().parents[3] / "Document-Intelligence-MCP"
+MCP = Path(
+    os.environ.get("MCP_REPO")
+    or Path(__file__).resolve().parents[3] / "Document-Intelligence-MCP"
+)
 OLLAMA = "http://127.0.0.1:11434"
 MODEL = "nomic-embed-text:latest"
 # (subject matter, doc_type, semantic query). No real archive text.
@@ -47,6 +50,9 @@ FIXTURES = [
     ("Former travel rules", "clearance", ""),
     ("Unindexed canary 910", "other", ""),
 ]
+
+# Document 8 is public, 9 confidential, 10 deleted and 12 not indexed. The rest are internal.
+OWNERS = {i: 2 if i in (2, 3, 9, 10, 12) else 1 for i in range(1, 13)}
 
 
 def cases():
@@ -195,7 +201,7 @@ async def seed(execute, password):
     from langchain_core.documents import Document
 
     await vector_store.acreate_collection()
-    migrate("b10df167c531")
+    migrate("head")
     for script in ("provision_mcp_role", "grant_mcp_access"):
         execute(Path(f"deployment/database/{script}.sql").read_text())
     execute(f"ALTER ROLE docintel_mcp_ro LOGIN PASSWORD '{password}';")
@@ -209,6 +215,11 @@ async def seed(execute, password):
         employee_number,office,division,account_status,is_active,is_superuser,system_role_id,created_at)
         VALUES (1,'test','synthetic','Test','','User','test@example.test',current_date,
             'staff','test','test','test','active',true,false,1,now());
+        INSERT INTO system_role (id,name) VALUES (2,'no grants');
+        INSERT INTO users (id,username,password,first_name,middle_name,last_name,email,birth_date,position,
+        employee_number,office,division,account_status,is_active,is_superuser,system_role_id,created_at)
+        VALUES (2,'staff','synthetic','Staff','','User','staff@example.test',current_date,
+            'staff','staff','test','test','active',true,false,2,now());
         INSERT INTO document_category(id,name,created_at) VALUES (1,'test',now());
     """)
     docs = []
@@ -222,7 +233,7 @@ async def seed(execute, password):
         if i != 11:
             inserts.append(f"""INSERT INTO documents (id,title,department_order,series_years,physical_shelf_location,
                 is_deleted,document_category_id,created_by_id,clearance_level,created_at)
-                VALUES ({i},'{title}','{code}','{year}-01-01','A',{i == 10},1,1,'{clearance}',now());""")
+                VALUES ({i},'{title}','{code}','{year}-01-01','A',{i == 10},1,{OWNERS[i]},'{clearance}',now());""")
         number = 2 if i == 1 else 1
         status = "embedding" if i == 12 else "indexed"
         inserts.append(f"""INSERT INTO document_version (id,document_id,storage_path,file_name,file_extension,
@@ -340,6 +351,85 @@ async def compare():
 
     async with as_test_user(1) as principal:
         await _compare(principal, replace(principal, levels=("public",)))
+    await compare_access()
+
+
+async def compare_access():
+    """Every kind of user must see the same documents through MCP as through the local tools."""
+    from tools.access.permissions import (
+        AccessPrincipal,
+        current_access_principal,
+        current_allowed_clearance,
+        current_target_doc_ids,
+    )
+    from tools.mcp_client import current_mcp_subject
+    from tools.registry import LOCAL_RESEARCH_TOOLS, RESEARCH_TOOLS
+
+    local = {t.name: t for t in LOCAL_RESEARCH_TOOLS}
+    remote = {t.name: t for t in RESEARCH_TOOLS}
+    low, staff = ("public",), ("public", "internal")
+    high = (*staff, "confidential", "secret", "top_secret")
+    # user, clearance, read_all, read_public, targets, and the readable document IDs
+    matrix = [
+        ("no grants", 2, staff, False, False, None, {2, 3}),
+        ("no grants, high clearance", 2, high, False, False, None, {2, 3, 9}),
+        ("no grants, low clearance", 2, low, False, False, None, set()),
+        ("read public", 2, staff, False, True, None, {2, 3, 8}),
+        ("read all", 2, staff, True, False, None, {1, 2, 3, 4, 5, 6, 7, 8}),
+        ("read all, high clearance", 2, high, True, False, None, set(range(1, 10))),
+        ("other owner", 1, staff, False, False, None, {1, 4, 5, 6, 7, 8}),
+        ("targets own and other", 2, staff, False, False, [1, 2], {2}),
+        ("targets other only", 2, staff, False, False, [1], set()),
+        ("owns nothing", 3, high, False, False, None, set()),
+    ]
+
+    async def call(group, name, args):
+        msg = await group[name].ainvoke(
+            {"name": name, "type": "tool_call", "id": "test", "args": args}
+        )
+        return msg.content, msg.artifact or []
+
+    checks = 0
+    for label, user_id, levels, read_all, read_public, targets, visible in matrix:
+        current_access_principal.set(
+            AccessPrincipal(user_id, levels, read_all, read_public)
+        )
+        current_allowed_clearance.set(list(levels))
+        current_target_doc_ids.set(targets)
+        current_mcp_subject.set(str(user_id))
+        for i in range(1, 13):
+            readable = i in visible
+            missing = f"Document '{i}' was not found or contains no readable text."
+            a, b = [
+                await call(g, "fetch_document_content", {"document_ref": str(i)})
+                for g in (local, remote)
+            ]
+            assert (b[0] != missing) == readable == bool(b[1]), (label, i, b)
+            # The local reader also returns unindexed text, which MCP never serves.
+            assert i == 12 or a[0] == b[0], (label, i, a, b)
+            # Version 11 is the historical version of document 1.
+            document = 1 if i == 11 else i
+            args = {"document_version_id": i, "parent_chunk_id": "P001"}
+            a, b = [await call(g, "fetch_parent_context", args) for g in (local, remote)]
+            assert a[0] == b[0], (label, i, a, b)
+            assert bool(b[1]) == (document in visible and i != 12), (label, i, b)
+            args = {"reference": f"DV-2026-{i:05d}"}
+            a, b = [await call(g, "lookup_reference", args) for g in (local, remote)]
+            assert a == b and {s["document_id"] for s in b[1]} == (
+                {i} & visible
+            ), (label, i, a, b)
+            checks += 3
+        for name, args in [
+            ("search_documents", {"query": "travel leave", "top_k": 6}),
+            ("search_documents", {"query": "canary", "include_historical": True}),
+            ("find_documents", {"query": "staff", "limit": 20}),
+        ]:
+            a, b = [await call(g, name, args) for g in (local, remote)]
+            assert a == b, (label, name, a, b)
+            found = {s["document_id"] for s in b[1]}
+            assert found <= visible and bool(found) == bool(visible), (label, found)
+            checks += 1
+    print("access", len(matrix), "kinds of user", checks, "comparisons")
 
 
 async def _compare(principal, public_principal):

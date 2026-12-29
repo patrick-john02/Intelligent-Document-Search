@@ -1,16 +1,18 @@
 # IDS database contract for MCP v1
 
-IDS owns migrations and writes. The MCP login reads five views in `mcp_contract`.
+IDS owns migrations and writes. The MCP login reads seven views in `mcp_contract`.
 ADR-0004 supplies the concrete view names for ADR-0002. ADR-0003's caller
 identity and clearance checks are separate from database service permissions.
 
 | View | Contract |
 | --- | --- |
-| `v1_document_versions` | One indexed version of a non-deleted document per row, including historical versions, lowercase clearance and OCR flags |
+| `v1_document_versions` | One indexed version of a non-deleted document per row, including historical versions, lowercase clearance, OCR flags and `owner_id` (the user who created the document) |
 | `v1_chunks` | Child text, logical chunk ID, position, parent, page, allowlisted metadata and existing lexical search vector |
 | `v1_parent_chunks` | Parent text and citation fields keyed by version and parent ID |
 | `v1_embedding_model` | At most one verified active registration matching both collection UUID and name |
 | `v1_chunk_embeddings` | Matching vectors for canonical IDS chunks in that collection |
+| `v1_duplicate_inputs` | Extracted text and checksum presence per indexed version, with its owner |
+| `v1_exact_duplicate_pairs` | Version pairs from different documents with the same checksum, with both owners |
 
 The version and logical chunk ID together identify a passage. The vector view
 compares JSON identifiers as text against relational keys and returns typed IDS
@@ -71,7 +73,7 @@ timeouts. The grants enforce the restriction even in read-write transactions.
 Its search path is `pg_catalog, mcp_contract`. Qualify pgvector types and
 operators, e.g. `embedding OPERATOR(public.<=>) $1::public.vector`.
 All clearance levels can be present. Every future content query must enforce
-verified clearance and target restrictions via the document version, and
+verified clearance, ownership or grants (`owner_id`), and target restrictions via the document version, and
 explicitly select current versions when history was not requested.
 
 ## Verify the collection before activation

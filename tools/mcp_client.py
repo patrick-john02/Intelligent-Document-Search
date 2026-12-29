@@ -46,8 +46,6 @@ def archive_client() -> Client:
     targets = current_target_doc_ids.get()
     principal = current_access_principal.get()
     path = app_settings.MCP_PRIVATE_KEY_FILE
-    if principal is not None and not principal.read_all:
-        raise ValueError("MCP archive requires an explicit records read-all grant")
     if principal is None or user != str(principal.user_id) or not levels or not path:
         raise ValueError("Missing MCP identity or signing configuration")
     if tuple(level.lower() for level in levels) != principal.levels:
@@ -57,15 +55,19 @@ def archive_client() -> Client:
         url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"}
     ):
         raise ValueError("Remote MCP requires HTTPS")
+    # Every user may call MCP. The server returns only their own documents, plus what these allow.
+    grants = [name for name in ("read_all", "read_public") if getattr(principal, name)]
     now = int(time.time())
     claims = {
         "iss": app_settings.MCP_ISSUER,
         "sub": user,
         "aud": "docintel-mcp",
-        "scope": "documents:read",
+        # Servers that predate ownership checks reject this scope instead of ignoring the grants.
+        "scope": "documents:read:v2",
         "iat": now,
         "exp": now + 300,
         "clearance_levels": [level.lower() for level in levels],
+        "document_grants": grants,
     }
     if targets is not None:
         claims["target_doc_ids"] = list(targets)
