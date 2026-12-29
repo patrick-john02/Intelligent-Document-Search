@@ -6,6 +6,7 @@ import time
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from mcp.client.oauth import BearerAuth
@@ -13,10 +14,15 @@ import jwt
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from langchain_core.tools import BaseTool, StructuredTool
 from mcp import Client
-from pydantic import BaseModel, FiniteFloat
+from pydantic import BaseModel, Field, FiniteFloat
 
 from core.configurations import app_settings
-from tools.access.permissions import current_access_principal, current_allowed_clearance, current_target_doc_ids
+from tools.access.permissions import (
+    AccessPrincipal,
+    current_access_principal,
+    current_allowed_clearance,
+    current_target_doc_ids,
+)
 from tools.documents.search import SEARCH_UNAVAILABLE_MESSAGE
 
 logger = logging.getLogger(__name__)
@@ -34,19 +40,35 @@ class Citation(BaseModel, strict=True):
     score: FiniteFloat | None
 
 
+class RemoteDuplicate(BaseModel, strict=True):
+    document_id: int = Field(gt=0)
+    document_version_id: int = Field(gt=0)
+    title: str
+    file_name: str
+    match_type: Literal["EXACT_HASH", "MINHASH_JACCARD", "TOKEN_DISTANCE", "SEMANTIC_SIMILARITY"]
+    similarity: FiniteFloat = Field(ge=0, le=1)
+    reason: str
+
+
+class RemoteDuplicateReport(BaseModel, strict=True):
+    """Every field is required, so a report that omits its skipped checks is rejected."""
+
+    document_id: int
+    document_version_id: int
+    matches: list[RemoteDuplicate] = Field(max_length=10)
+    skipped_checks: list[str]
+
+
 @lru_cache(maxsize=1)
 def _signer(path: str):
     return load_pem_private_key(Path(path).read_bytes(), password=None)
 
 
-def archive_client() -> Client:
-    """Capture the authenticated chat's scope before opening a per-call client."""
-    user = current_mcp_subject.get()
+def _signed_client(principal: AccessPrincipal | None, scope: str, **extra: object) -> Client:
+    """Sign one short-lived token with this principal's own identity, clearance and grants."""
     levels = current_allowed_clearance.get()
-    targets = current_target_doc_ids.get()
-    principal = current_access_principal.get()
     path = app_settings.MCP_PRIVATE_KEY_FILE
-    if principal is None or user != str(principal.user_id) or not levels or not path:
+    if principal is None or not levels or not path:
         raise ValueError("Missing MCP identity or signing configuration")
     if tuple(level.lower() for level in levels) != principal.levels:
         raise ValueError("MCP clearance does not match the authenticated principal")
@@ -60,17 +82,15 @@ def archive_client() -> Client:
     now = int(time.time())
     claims = {
         "iss": app_settings.MCP_ISSUER,
-        "sub": user,
+        "sub": str(principal.user_id),
         "aud": "docintel-mcp",
-        # Servers that predate ownership checks reject this scope instead of ignoring the grants.
-        "scope": "documents:read:v2",
+        "scope": scope,
         "iat": now,
         "exp": now + 300,
         "clearance_levels": [level.lower() for level in levels],
         "document_grants": grants,
+        **extra,
     }
-    if targets is not None:
-        claims["target_doc_ids"] = list(targets)
     token = jwt.encode(claims, _signer(path), algorithm="RS256")
     return Client(
         app_settings.MCP_URL,
@@ -78,6 +98,37 @@ def archive_client() -> Client:
         cache=None,
         read_timeout_seconds=45,
     )
+
+
+def archive_client() -> Client:
+    """Capture the authenticated chat's scope before opening a per-call client."""
+    principal = current_access_principal.get()
+    if principal is None or current_mcp_subject.get() != str(principal.user_id):
+        raise ValueError("Missing MCP identity or signing configuration")
+    targets = current_target_doc_ids.get()
+    # Servers that predate ownership checks reject this scope instead of ignoring the grants.
+    return _signed_client(
+        principal,
+        "documents:read:v2",
+        **({} if targets is None else {"target_doc_ids": list(targets)}),
+    )
+
+
+async def find_archive_duplicates(document_id: int, version_id: int) -> RemoteDuplicateReport:
+    """Check one version for duplicates as its uploader. Raises on any failure, with no fallback."""
+    client = _signed_client(
+        current_access_principal.get(), "archive:duplicates", archive_version_id=version_id
+    )
+    async with asyncio.timeout(60), client:
+        response = await client.call_tool("find_duplicates", {})
+    if response.is_error or not response.structured_content:
+        raise RuntimeError("Duplicate check failed")
+    report = RemoteDuplicateReport.model_validate(response.structured_content)
+    if (report.document_id, report.document_version_id) != (document_id, version_id):
+        raise ValueError("Duplicate report is for another document")
+    if any(match.document_id == document_id for match in report.matches):
+        raise ValueError("A document cannot duplicate itself")
+    return report
 
 
 async def _request(name: str, arguments: dict) -> tuple[str, list[dict], list[dict]]:

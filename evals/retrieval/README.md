@@ -55,3 +55,19 @@ MCP reads indexed chunks only. It cannot read files from disk or resolve
 pasted comparison text as a document. Comparison uses the same 6,000-character
 fetch limit and OCR warning as document reads. Recheck chunk coverage before
 any cutover. No production switch is part of the evaluation.
+
+## Duplicate checks
+
+The run also compares the archive review's duplicate check with `DUPLICATES_SOURCE`
+set to `local` and then `mcp`. Seven cases cover exact, near-identical, unrelated and
+long documents for users who may and may not read them. Documents, match types and
+scores must all agree. A forbidden source must be reported as not checked.
+
+Two differences are expected on real data. IDS looks at the five nearest chunks for
+similar meaning, including the source's own, so MCP can find matches that IDS misses.
+IDS also compares the source's extracted text with the other document's joined chunks,
+including any OCR warning. MCP compares extracted text on both sides, so scores can
+differ slightly.
+
+To switch, enable the `duplicates` domain in MCP and set `DUPLICATES_SOURCE=mcp`, then
+restart the API and the Celery worker. To roll back, set it to `local` and restart both.

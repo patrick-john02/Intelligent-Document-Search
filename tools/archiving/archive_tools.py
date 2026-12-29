@@ -29,16 +29,19 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from api.models.document import DocumentModel, DocumentVersion, DocumentClassifications
+from core.configurations import app_settings
 from core.dependencies import SessionLocal, deps
 from rag.classification.labels import DOC_TYPES, UNKNOWN_LABEL
 from rag.classification.text import build_classification_text
 from tools.access.permissions import active_clearance_levels
 from tools.documents.search import resolve_authorized_version_ids
 from tools.analysis.detect_duplicates import (
+    DuplicateMatch,
     check_hash_duplicates,
     check_algorithmic_duplicates,
     check_semantic_duplicates,
 )
+from tools.mcp_client import find_archive_duplicates
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +52,15 @@ MAX_PAGES_PER_CALL = 3          # read_pages limit, keeps Groq token usage small
 MAX_CHARS_PER_CALL = 6000
 LOW_OCR_THRESHOLD = 0.80        # below this, flag the OCR quality as an issue
 SPARSE_PAGE1_CHARS = 200        # if page 1 has fewer chars than this, also pre-fetch page 2
+
+# What the MCP server reports as incomplete, in words a reviewer understands.
+REMOTE_SKIPPED_CHECKS = {
+    "exact": "exact duplicate check (no file checksum)",
+    "near": "near-identical duplicate check",
+    "near_coverage": "near-identical duplicate check for some documents",
+    "semantic": "semantic duplicate check",
+    "result_limit": "duplicates beyond the first 10",
+}
 
 
 # ---------------------------------------------------------------- helpers
@@ -282,6 +294,44 @@ async def _fetch_similar_archived_data(vid: int, v: Optional[DocumentVersion], l
     }
 
 
+async def _local_duplicates(vid: int, v: DocumentVersion) -> tuple[list[DuplicateMatch], list[str]]:
+    text, doc_id = v.extraction.full_text, v.document_id
+    matches, skipped = [], []
+
+    try:
+        matches += await check_hash_duplicates(
+            checksum=v.checksum, exclude_version_id=vid, exclude_document_id=doc_id, raise_errors=True)
+        matches += await check_algorithmic_duplicates(
+            text=text, threshold=0.85, exclude_document_id=doc_id, raise_errors=True)
+    except Exception:
+        logger.exception("[Alon] hash/algorithmic duplicate check failed (version %s)", vid)
+        skipped.append("exact/near-identical duplicate check")
+
+    try:
+        matches += await check_semantic_duplicates(
+            text=text, threshold=0.90, exclude_document_id=doc_id, raise_errors=True)
+    except Exception as exc:
+        logger.warning("[Alon] semantic duplicate check skipped (version %s, %s)", vid, type(exc).__name__)
+        skipped.append("semantic duplicate check (search or embedding service unavailable)")
+    return matches, skipped
+
+
+async def _remote_duplicates(vid: int, v: DocumentVersion) -> tuple[list[DuplicateMatch], list[str]]:
+    report = await find_archive_duplicates(v.document_id, vid)
+    matches = [
+        DuplicateMatch(
+            document_id=m.document_id,
+            document_title=m.title or m.file_name or f"Document #{m.document_id}",
+            file_name=m.file_name or "Unknown",
+            match_type=m.match_type,
+            similarity_score=m.similarity,
+            reason=m.reason,
+        )
+        for m in report.matches
+    ]
+    return matches, [REMOTE_SKIPPED_CHECKS.get(name, f"{name} duplicate check") for name in report.skipped_checks]
+
+
 async def _fetch_duplicates_data(vid: int, v: Optional[DocumentVersion]) -> dict:
     if not v or not v.extraction or not (v.extraction.full_text or "").strip():
         return {
@@ -290,26 +340,21 @@ async def _fetch_duplicates_data(vid: int, v: Optional[DocumentVersion]) -> dict
             "skipped": ["duplicate check (no extracted text)"],
         }
 
-    text, doc_id = v.extraction.full_text, v.document_id
-    matches, skipped = [], []
-
-    try:
-        matches += await check_hash_duplicates(
-            checksum=v.checksum, exclude_version_id=vid, exclude_document_id=doc_id)
-        matches += await check_algorithmic_duplicates(
-            text=text, threshold=0.85, exclude_document_id=doc_id)
-    except Exception:
-        logger.exception("[Alon] hash/algorithmic duplicate check failed (version %s)", vid)
-        skipped.append("exact/near-identical duplicate check")
-
-    # the semantic check swallows its own errors, so verify the embedding service first
-    try:
-        await deps.vector_store.embeddings.aembed_query("ping")
-        matches += await check_semantic_duplicates(
-            text=text, threshold=0.90, exclude_document_id=doc_id)
-    except Exception:
-        logger.warning("[Alon] embedding service unavailable; semantic duplicate check skipped (version %s)", vid)
-        skipped.append("semantic duplicate check (embedding service unavailable)")
+    if app_settings.DUPLICATES_SOURCE == "mcp":
+        try:
+            matches, skipped = await _remote_duplicates(vid, v)
+        except Exception as exc:
+            # No fallback to the local check. Say plainly that nothing was checked.
+            logger.warning("[Alon] MCP duplicate check failed (version %s, %s)", vid, type(exc).__name__)
+            reason = "duplicate check (service unavailable)"
+            return {
+                "text": f"The duplicate check did not run, so duplicates are possible. NOTE: skipped {reason}. "
+                        "Report this as an issue.",
+                "duplicates": [],
+                "skipped": [reason],
+            }
+    else:
+        matches, skipped = await _local_duplicates(vid, v)
 
     seen, unique = set(), []
     for m in matches:                      # strongest evidence first (hash > algorithmic > semantic)

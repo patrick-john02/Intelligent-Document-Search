@@ -17,6 +17,8 @@ class AppSettings(BaseSettings):
     TOOLS_SOURCE: Literal["local", "mcp"] = "local"
     RESEARCHER_TOOLS_SOURCE: Literal["local", "mcp"] | None = None
     DOC_ANALYSIS_TOOLS_SOURCE: Literal["local", "mcp"] | None = None
+    # Where the archive review checks for duplicates. The chat detect_duplicates tool stays local.
+    DUPLICATES_SOURCE: Literal["local", "mcp"] = "local"
     MCP_URL: str = "http://127.0.0.1:8001/mcp"
     MCP_PRIVATE_KEY_FILE: str | None = None
     MCP_ISSUER: str = "ids"

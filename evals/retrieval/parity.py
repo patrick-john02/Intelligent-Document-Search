@@ -293,7 +293,7 @@ def server(reader, digest, public_key):
     env.update(
         DIMCP_ENVIRONMENT="test",
         DIMCP_DATABASE_URL=reader,
-        DIMCP_ENABLED_DOMAINS="system,documents,retrieval",
+        DIMCP_ENABLED_DOMAINS="system,documents,retrieval,duplicates",
         DIMCP_JWT_PUBLIC_KEY_FILE=str(public_key),
         DIMCP_RERANKER_PROVIDER="disabled",
         DIMCP_EMBEDDING_MODEL=json.dumps(
@@ -345,13 +345,15 @@ def server(reader, digest, public_key):
         proc.wait(timeout=15)
 
 
-async def compare():
+async def compare(execute):
     from dataclasses import replace
     from test.access_helpers import as_test_user
 
     async with as_test_user(1) as principal:
         await _compare(principal, replace(principal, levels=("public",)))
     await compare_access()
+    await seed_duplicates(execute)
+    await compare_duplicates()
 
 
 async def compare_access():
@@ -430,6 +432,152 @@ async def compare_access():
             assert found <= visible and bool(found) == bool(visible), (label, found)
             checks += 1
     print("access", len(matrix), "kinds of user", checks, "comparisons")
+
+
+def _words(prefix, count):
+    return [f"{prefix}{(i * 7919) % 613}" for i in range(count)]
+
+
+def _edited(words):
+    """The same text with about one word in 60 changed."""
+    return [w if i % 60 else f"changed{i}" for i, w in enumerate(words)]
+
+
+MEMO, REPORT = _words("memo", 300), _words("report", 1500)
+# id: (owner, clearance, checksum, words, deleted, status). Sources are 21 (memo), 27 and 30 (long).
+DUPLICATES = {
+    21: (2, "internal", "memo", MEMO, False, "indexed"),
+    22: (2, "internal", "memo", MEMO, False, "indexed"),
+    23: (2, "internal", "c23", _edited(MEMO), False, "indexed"),
+    24: (1, "internal", "c24", _edited(MEMO), False, "indexed"),
+    25: (1, "internal", "memo", MEMO, False, "indexed"),
+    26: (2, "confidential", "memo", MEMO, False, "indexed"),
+    27: (2, "internal", "c27", _words("unrelated", 300), False, "indexed"),
+    28: (1, "public", "c28", _edited(MEMO), False, "indexed"),
+    29: (2, "internal", "memo", MEMO, True, "indexed"),
+    30: (2, "internal", "c30", REPORT, False, "indexed"),
+    31: (2, "internal", "c31", _edited(REPORT), False, "indexed"),
+    32: (2, "internal", "memo", MEMO, False, "embedding"),
+}
+
+
+async def seed_duplicates(execute):
+    from core.dependencies import vector_store
+    from langchain_core.documents import Document
+
+    # The earlier fixtures have no extraction. Without one a document cannot be compared, and MCP says so.
+    execute("""INSERT INTO document_extractions
+        (document_version_id,extractor,full_text,pages,page_count,char_count,is_scanned,created_at)
+        SELECT document_version_id,'test',string_agg(content,' ' ORDER BY chunk_index),'[]',1,1,false,now()
+        FROM document_chunks GROUP BY 1;""")
+    inserts, docs = [], []
+    for i, (owner, clearance, checksum, words, deleted, status) in DUPLICATES.items():
+        body = " ".join(words)
+        inserts.append(f"""INSERT INTO documents (id,title,department_order,series_years,physical_shelf_location,
+            is_deleted,document_category_id,created_by_id,clearance_level,created_at)
+            VALUES ({i},'Duplicate {i}','DUP-{i}','2026-01-01','A',{deleted},1,{owner},'{clearance}',now());
+            INSERT INTO document_version (id,document_id,storage_path,file_name,file_extension,mime_type,
+            file_size,checksum,version_number,status,is_current,uploaded_by_id,doc_type,needs_text_review)
+            VALUES ({i},{i},'test','dup{i}.pdf','pdf','application/pdf',1,'{checksum}',1,'{status}',true,
+            {owner},'other',false);
+            INSERT INTO document_extractions
+            (document_version_id,extractor,full_text,pages,page_count,char_count,is_scanned,created_at)
+            VALUES ({i},'test','{body}','[]',1,{len(body)},false,now())""")
+        for idx in range(0, len(words), 150):
+            chunk = " ".join(words[idx : idx + 150])
+            meta = dict(
+                document_id=i,
+                document_version_id=i,
+                chunk_id=f"C{idx // 150 + 1:03d}",
+                page_number=1,
+                file_name=f"dup{i}.pdf",
+                clearance_level=clearance,
+            )
+            inserts.append(f"""INSERT INTO document_chunks (document_version_id,start_char_idx,chunk_index,
+                content,token_count,vector_id,metadata,created_at,page_number)
+                VALUES ({i},0,{idx // 150},'{chunk}',9,{idx // 150},'{json.dumps(meta)}',now(),1)""")
+            if status == "indexed":
+                docs.append(Document(page_content=chunk, metadata=meta))
+    execute(";\n".join(inserts) + ";")
+    await vector_store.aadd_documents(docs)
+
+
+async def compare_duplicates():
+    """The archive review must report the same duplicates from MCP as from the local checks."""
+    from core.configurations import app_settings
+    from core.dependencies import SessionLocal
+    from api.models.document import DocumentVersion
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+    from tools.access.permissions import (
+        AccessPrincipal,
+        current_access_principal,
+        current_allowed_clearance,
+        current_target_doc_ids,
+    )
+    from tools.archiving.archive_tools import _fetch_duplicates_data
+
+    staff = ("public", "internal")
+    high = (*staff, "confidential")
+    # user, clearance, read_all, read_public, source version, exact IDs, near IDs
+    matrix = [
+        ("own documents only", 2, staff, False, False, 21, {22, 32}, {23}),
+        ("higher clearance", 2, high, False, False, 21, {22, 26, 32}, {23}),
+        ("read public", 2, staff, False, True, 21, {22, 32}, {23, 28}),
+        ("read all", 2, staff, True, False, 21, {22, 25, 32}, {23, 24, 28}),
+        ("unrelated source", 2, staff, False, False, 27, set(), set()),
+        ("unrelated, read all", 2, staff, True, False, 27, set(), set()),
+        ("long source", 2, staff, False, False, 30, set(), {31}),
+    ]
+
+    async def check(source, version):
+        app_settings.DUPLICATES_SOURCE = source
+        started = time.perf_counter()
+        data = await _fetch_duplicates_data(version.id, version)
+        return data, (time.perf_counter() - started) * 1000
+
+    def found(data, exact):
+        return {
+            d["document_id"]
+            for d in data["duplicates"]
+            if (d["match_type"] == "EXACT_HASH") == exact
+        }
+
+    async def load(version_id):
+        async with SessionLocal() as session:
+            return await session.scalar(
+                select(DocumentVersion)
+                .where(DocumentVersion.id == version_id)
+                .options(selectinload(DocumentVersion.extraction))
+            )
+
+    current_target_doc_ids.set(None)
+    for label, user_id, levels, read_all, read_public, source, exact, near in matrix:
+        current_access_principal.set(
+            AccessPrincipal(user_id, levels, read_all, read_public)
+        )
+        current_allowed_clearance.set(list(levels))
+        version = await load(source)
+        (a, slow), (b, fast) = [await check(s, version) for s in ("local", "mcp")]
+        print(
+            f"duplicates [{label}] IDS {len(a['duplicates'])} in {slow:.0f} ms,",
+            f"MCP {len(b['duplicates'])} in {fast:.0f} ms, skipped {a['skipped']} / {b['skipped']}",
+        )
+        for side, data in (("IDS", a), ("MCP", b)):
+            assert not data["skipped"], (label, side, data)
+            assert found(data, True) == exact, (label, side, data)
+            assert found(data, False) == near, (label, side, data)
+        kinds = [
+            {d["document_id"]: (d["match_type"], d["similarity"]) for d in x["duplicates"]}
+            for x in (a, b)
+        ]
+        assert kinds[0] == kinds[1], (label, kinds)
+
+    # Someone who may not read the source gets "not checked", never "no duplicates".
+    current_access_principal.set(AccessPrincipal(1, staff, False, False))
+    blocked, _ = await check("mcp", await load(21))
+    assert blocked["skipped"] and "No duplicates found" not in blocked["text"], blocked
+    print("duplicates", len(matrix), "cases match, and a forbidden source is reported as not checked")
 
 
 async def _compare(principal, public_principal):
@@ -609,7 +757,7 @@ async def main():
 
         with server(reader, digest, public) as url:
             app_settings.MCP_URL = url
-            await compare()
+            await compare(execute)
 
 
 if __name__ == "__main__":

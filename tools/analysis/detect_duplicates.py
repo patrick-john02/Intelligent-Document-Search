@@ -49,6 +49,7 @@ async def check_hash_duplicates(
     checksum: str,
     exclude_version_id: Optional[int] = None,
     exclude_document_id: Optional[int] = None,
+    raise_errors: bool = False,
 ) -> List[DuplicateMatch]:
     matches: List[DuplicateMatch] = []
     if not checksum:
@@ -87,7 +88,9 @@ async def check_hash_duplicates(
                     )
                 )
     except Exception:
-        pass
+        # Otherwise a failed check looks the same as a check that found nothing.
+        if raise_errors:
+            raise
 
     return matches
 
@@ -97,6 +100,7 @@ async def check_algorithmic_duplicates(
     threshold: float = 0.85,
     exclude_document_id: Optional[int] = None,
     limit: int = 10,
+    raise_errors: bool = False,
 ) -> List[DuplicateMatch]:
     matches: List[DuplicateMatch] = []
     if not text.strip():
@@ -151,7 +155,9 @@ async def check_algorithmic_duplicates(
                         )
                     )
     except Exception:
-        pass
+        # Otherwise a failed check looks the same as a check that found nothing.
+        if raise_errors:
+            raise
 
     return matches
 
@@ -161,6 +167,7 @@ async def check_semantic_duplicates(
     threshold: float = 0.92,
     exclude_document_id: Optional[int] = None,
     k: int = 5,
+    raise_errors: bool = False,
 ) -> List[DuplicateMatch]:
     matches: List[DuplicateMatch] = []
     if not text.strip():
@@ -233,7 +240,9 @@ async def check_semantic_duplicates(
             )
 
     except Exception:
-        pass
+        # Otherwise a failed check looks the same as a check that found nothing.
+        if raise_errors:
+            raise
 
     return matches
 
