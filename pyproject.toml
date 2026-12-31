@@ -61,7 +61,7 @@ dev = [
 ]
 
 [tool.uv.sources]
-depicdocs = { git = "https://github.com/patrick-john02/DepicDocs.git" }
+depicdocs = { git = "https://github.com/patrick-john02/DepicDocs.git", rev = "25591f92fef66f41df04c90936db43ce062a3cb6" }
 
 [tool.pytest.ini_options]
 addopts = "--strict-markers"
